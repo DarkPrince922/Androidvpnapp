@@ -19,7 +19,7 @@ import com.darkprince.vpn.ui.theme.AppTheme
 import com.darkprince.vpn.ui.theme.AquaIcon
 import com.darkprince.vpn.ui.theme.AquaNavBar
 import com.darkprince.vpn.ui.theme.AquaNavItem
-import com.darkprince.vpn.ui.theme.NightPalette
+import com.darkprince.vpn.ui.theme.AlpinePalette
 import com.darkprince.vpn.ui.vm.HomeUiState
 import com.darkprince.vpn.vpn.TrafficStats
 import com.darkprince.vpn.vpn.VpnState
@@ -28,14 +28,14 @@ import com.darkprince.vpn.vpn.VpnStateStore
 /**
  * Отладочный просмотр дизайна: те же экраны, что в приложении, но с
  * поддельными данными. Запуск: `am start -n .../.debug.DesignPreviewActivity
- * --es screen home_off|home_on|servers`.
+ * --es screen home_off|home_on|home_compact|home_light|settings|ping|ping_compact`.
  */
 class DesignPreviewActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val screen = intent.getStringExtra("screen") ?: "home_off"
-        val on = screen == "home_on" || screen == "home_light" || screen == "servers"
+        val on = screen in setOf("home_on", "home_compact", "home_light", "servers", "ping", "ping_compact")
         VpnStateStore.setState(if (on) VpnState.CONNECTED else VpnState.DISCONNECTED)
 
         fun node(name: String, protocol: Protocol, security: String, network: String) =
@@ -56,7 +56,17 @@ class DesignPreviewActivity : ComponentActivity() {
             servers[0].key to 42L, servers[1].key to 31L, servers[2].key to 76L,
             servers[3].key to 36L, servers[4].key to 185L, servers[5].key to -1L,
         )
-        val state = HomeUiState(servers = servers, selectedServer = 0, pings = pings)
+        val state = HomeUiState(
+            servers = servers, selectedServer = 0, pings = pings,
+            pingProgress = if (screen.startsWith("ping")) com.darkprince.vpn.ui.vm.PingProgress(
+                total = servers.size,
+                active = servers.subList(1, 5).map { it.key }.toSet(),
+                results = mapOf(servers.first().key to 42L),
+            ) else null,
+            subUserInfo = com.darkprince.vpn.data.repo.SubscriptionUserInfo(
+                expireUnix = System.currentTimeMillis() / 1000 + 36 * 86400 + 4,
+            ),
+        )
         val items = listOf(
             AquaNavItem("home", "Главная", AquaIcon.Home),
             AquaNavItem("plans", "Тарифы", AquaIcon.Cart),
@@ -65,9 +75,10 @@ class DesignPreviewActivity : ComponentActivity() {
         )
 
         setContent {
-            AppTheme(if (screen == "home_light") com.darkprince.vpn.ui.theme.IndigoPalette else NightPalette) {
+            AppTheme(if (screen == "home_light") com.darkprince.vpn.ui.theme.IndigoPalette else AlpinePalette) {
                 AnimatedBackground {
                     Scaffold(
+                        contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onBackground,
                         containerColor = Color.Transparent,
                         bottomBar = {
                             AquaNavBar(items, when (screen) { "settings" -> 3; else -> 0 }, on, {})
@@ -84,11 +95,12 @@ class DesignPreviewActivity : ComponentActivity() {
                                     onOpenDevices = {}, onOpenSupport = {}, onOpenDiagnostics = {},
                                     onOpenNews = {}, newsUnreadCount = 2, supportUnreadCount = 1,
                                     onCreateAccount = {}, onLinkEmail = {}, onDropSharedSubscription = {},
-                                    onLogout = {}, selectedThemeId = "night", onSelectTheme = {},
+                                    onLogout = {}, selectedThemeId = "alpine", onSelectTheme = {},
                                 )
                             } else {
                                 HomeContent(
                                     state = state,
+                                    compact = screen.endsWith("_compact"),
                                     vpnState = if (on) VpnState.CONNECTED else VpnState.DISCONNECTED,
                                     stats = TrafficStats(
                                         uplinkBytes = 90_500_000L,

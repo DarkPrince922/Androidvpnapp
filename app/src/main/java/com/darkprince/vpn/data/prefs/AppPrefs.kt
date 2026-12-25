@@ -10,11 +10,20 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private val Context.dataStore by preferencesDataStore(name = "app_prefs")
+
+/** Локальная метка запроса. Retrofit не отправляет её в сеть. */
+data class SessionKey(val id: String)
 
 /**
  * Хранилище настроек и токенов. Токены дополнительно кэшируются в памяти,
@@ -45,6 +54,7 @@ class AppPrefs(private val context: Context) {
         val SPLIT_APPS = stringSetPreferencesKey("split_apps")
         val GUEST_SUB_URL = stringPreferencesKey("guest_sub_url")
         val HIDDEN_UPDATE = intPreferencesKey("hidden_update_code")
+        val COMPACT_HOME = booleanPreferencesKey("compact_home")
         val THEME = stringPreferencesKey("theme")
         val AUTOCONNECT = stringPreferencesKey("autoconnect_mode")
         val KILL_SWITCH = booleanPreferencesKey("kill_switch")
@@ -56,7 +66,14 @@ class AppPrefs(private val context: Context) {
         val SESSION_END = stringPreferencesKey("session_end_reason")
         // покупка, на которую не хватило денег: после пополнения её оплачиваем
         val PENDING_PURCHASE = stringPreferencesKey("pending_purchase")
+        val SESSION_ID = stringPreferencesKey("session_id")
     }
+
+    // Меняется при входе, но переживает перезапуск приложения и обновление токенов.
+    private val sessionMutex = Mutex()
+    private val session = MutableStateFlow<String?>(null)
+    val sessionIdFlow = session.asStateFlow()
+    val sessionId: String? get() = session.value
 
     @Volatile var cachedBaseUrl: String = ""
         private set
@@ -85,7 +102,9 @@ class AppPrefs(private val context: Context) {
     @Volatile var cachedAccessExpiresAt: Long = 0L
         private set
 
-    /** Идентификатор выбранной темы, прочитанный на старте. */
+    /** Вид главного экрана и тема доступны до первого кадра. */
+    @Volatile var cachedCompactHome: Boolean = false
+        private set
     @Volatile var cachedTheme: String? = null
         private set
 
@@ -93,21 +112,39 @@ class AppPrefs(private val context: Context) {
         const val AUTO_OFF = "off"
         const val AUTO_BOOT = "boot"
         const val AUTO_NETWORK = "network"
+
+        // Переносим только прежний штатный адрес, сохраняя пользовательский сервер.
+        internal fun resolveApiBaseUrl(saved: String?): String {
+            val url = saved?.trim()?.trimEnd('/')
+            return when (url) {
+                null, "https://cabinet.darkprincepanel.ru/api" ->
+                    com.darkprince.vpn.BuildConfig.DEFAULT_API_BASE_URL.trimEnd('/')
+                else -> url
+            }
+        }
     }
 
     fun warmUp() = runBlocking {
         val p = context.dataStore.data.first()
-        // если адрес ещё не сохранён — берём вшитый в сборку адрес кабинета
-        cachedBaseUrl = p[Keys.BASE_URL]
-            ?: com.darkprince.vpn.BuildConfig.DEFAULT_API_BASE_URL.trimEnd('/')
+        cachedBaseUrl = resolveApiBaseUrl(p[Keys.BASE_URL])
         cachedAccessToken = p[Keys.ACCESS_TOKEN]
         cachedRefreshToken = p[Keys.REFRESH_TOKEN]
+        if (cachedRefreshToken != null) {
+            session.value = p[Keys.SESSION_ID] ?: java.util.UUID.randomUUID().toString().also { id ->
+                // Заказ старой версии не содержит сведений о владельце.
+                context.dataStore.edit {
+                    it[Keys.SESSION_ID] = id
+                    it.remove(Keys.PENDING_PURCHASE)
+                }
+            }
+        }
         cachedAccessExpiresAt = p[Keys.ACCESS_EXPIRES_AT] ?: 0L
         cachedGuestSubUrl = p[Keys.GUEST_SUB_URL]
         cachedSessionEnd = p[Keys.SESSION_END]
         // тема нужна синхронно: окно красится до первой отрисовки Compose,
         // иначе при светлой теме запуск начинается с тёмной вспышки
         cachedTheme = p[Keys.THEME]
+        cachedCompactHome = p[Keys.COMPACT_HOME] ?: false
         // идентификатор устройства для учёта в панели: один на установку
         cachedHwid = p[Keys.HWID] ?: java.util.UUID.randomUUID().toString().also { generated ->
             context.dataStore.edit { it[Keys.HWID] = generated }
@@ -180,7 +217,7 @@ class AppPrefs(private val context: Context) {
      * с первого попавшегося. Мерить их заново в момент сбоя нельзя — это
      * минуты ожидания там, где человек и так остался без связи.
      */
-    fun savePings(pings: Map<String, Long>) = runBlocking {
+    suspend fun savePings(pings: Map<String, Long>) {
         val packed = pings.entries.joinToString(";") { "${it.key.replace(';', ' ')}=${it.value}" }
         context.dataStore.edit { it[Keys.PINGS] = packed }
     }
@@ -207,11 +244,11 @@ class AppPrefs(private val context: Context) {
     val selectedSubscriptionFlow: Flow<Long?> =
         context.dataStore.data.map { it[Keys.SELECTED_SUBSCRIPTION] }
 
-    /** Режим раздельного туннелирования: ALL / ONLY_SELECTED / EXCEPT_SELECTED. */
-    /**
-     * Выбранная тема оформления. Пусто — значит человек её не трогал: тогда
-     * тему подбирает сам экран, а не хранилище.
-     */
+    suspend fun setCompactHome(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.COMPACT_HOME] = enabled }
+        cachedCompactHome = enabled
+    }
+
     val themeFlow: Flow<String?> = context.dataStore.data.map { it[Keys.THEME] }
 
     suspend fun setTheme(id: String) {
@@ -219,6 +256,7 @@ class AppPrefs(private val context: Context) {
         context.dataStore.edit { it[Keys.THEME] = id }
     }
 
+    /** Режим раздельного туннелирования: ALL / ONLY_SELECTED / EXCEPT_SELECTED. */
     val splitModeFlow: Flow<String> =
         context.dataStore.data.map { it[Keys.SPLIT_MODE] ?: "ALL" }
 
@@ -244,7 +282,7 @@ class AppPrefs(private val context: Context) {
     }
 
     val baseUrlFlow: Flow<String> = context.dataStore.data.map {
-        it[Keys.BASE_URL] ?: com.darkprince.vpn.BuildConfig.DEFAULT_API_BASE_URL.trimEnd('/')
+        resolveApiBaseUrl(it[Keys.BASE_URL])
     }
     val accessTokenFlow: Flow<String?> = context.dataStore.data.map { it[Keys.ACCESS_TOKEN] }
     val userJsonFlow: Flow<String?> = context.dataStore.data.map { it[Keys.USER_JSON] }
@@ -359,50 +397,64 @@ class AppPrefs(private val context: Context) {
     val selectedServerFlow: Flow<Int> = context.dataStore.data.map { it[Keys.SELECTED_SERVER] ?: 0 }
 
     suspend fun setBaseUrl(url: String) {
-        val normalized = url.trim().trimEnd('/')
+        val normalized = resolveApiBaseUrl(url)
         cachedBaseUrl = normalized
         context.dataStore.edit { it[Keys.BASE_URL] = normalized }
     }
 
-    suspend fun setTokens(access: String?, refresh: String?, expiresInSeconds: Long?) {
-        val expiresAt = if (access != null && expiresInSeconds != null) {
+    suspend fun setTokens(
+        access: String, refresh: String?, expiresInSeconds: Long?,
+        expectedSession: String? = null, userId: Long? = null,
+    ): Boolean = sessionMutex.withLock {
+        if (expectedSession != null && sessionId != expectedSession) return@withLock false
+        val id = expectedSession ?: "${userId ?: "user"}-${java.util.UUID.randomUUID()}"
+        val expiresAt = if (expiresInSeconds != null) {
             System.currentTimeMillis() + expiresInSeconds * 1000L
         } else 0L
-        cachedAccessToken = access
-        cachedRefreshToken = refresh
-        cachedAccessExpiresAt = expiresAt
-        context.dataStore.edit { p: androidx.datastore.preferences.core.MutablePreferences ->
-            if (access == null) p.remove(Keys.ACCESS_TOKEN) else p[Keys.ACCESS_TOKEN] = access
-            if (refresh == null) p.remove(Keys.REFRESH_TOKEN) else p[Keys.REFRESH_TOKEN] = refresh
-            p[Keys.ACCESS_EXPIRES_AT] = expiresAt
+        withContext(NonCancellable) {
+            context.dataStore.edit { p ->
+                if (expectedSession == null) {
+                    p.remove(Keys.PENDING_PURCHASE)
+                    p.remove(Keys.SESSION_END)
+                }
+                p[Keys.SESSION_ID] = id
+                p[Keys.ACCESS_TOKEN] = access
+                if (refresh == null) p.remove(Keys.REFRESH_TOKEN) else p[Keys.REFRESH_TOKEN] = refresh
+                p[Keys.ACCESS_EXPIRES_AT] = expiresAt
+            }
+            if (expectedSession == null) cachedSessionEnd = null
+            cachedAccessToken = access
+            cachedRefreshToken = refresh
+            cachedAccessExpiresAt = expiresAt
+            session.value = id.takeIf { refresh != null }
         }
+        true
     }
 
     /**
      * Записывает, почему сессия оборвалась. Текст сервера обрезаем: в теле
      * ошибки может приехать целая HTML-страница промежуточного узла.
      */
-    suspend fun noteSessionEnded(code: Int, detail: String?) {
+    suspend fun expireSession(expectedSession: String, code: Int, detail: String?): Boolean {
         val at = java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.US)
             .format(java.util.Date())
         val tail = detail?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
         val text = if (tail == null) "$at — сервер ответил $code" else "$at — сервер ответил $code: $tail"
-        cachedSessionEnd = text
-        context.dataStore.edit { p -> p[Keys.SESSION_END] = text }
-    }
-
-    /** Вход удался — прошлая причина больше не новость. */
-    suspend fun clearSessionEndReason() {
-        cachedSessionEnd = null
-        context.dataStore.edit { p -> p.remove(Keys.SESSION_END) }
+        return clearSession(expectedSession, text)
     }
 
     suspend fun pendingPurchaseJson(): String? = context.dataStore.data.first()[Keys.PENDING_PURCHASE]
 
-    suspend fun setPendingPurchaseJson(json: String?) {
+    /** Проверяем владельца и заменяем заказ одной транзакцией DataStore. */
+    suspend fun updatePendingPurchase(owner: String, json: String?, expected: String? = null): Boolean {
+        var updated = false
         context.dataStore.edit { p ->
+            if (p[Keys.SESSION_ID] != owner || p[Keys.REFRESH_TOKEN] == null) return@edit
+            if (expected != null && p[Keys.PENDING_PURCHASE] != expected) return@edit
             if (json == null) p.remove(Keys.PENDING_PURCHASE) else p[Keys.PENDING_PURCHASE] = json
+            updated = true
         }
+        return updated
     }
 
     suspend fun setUserJson(json: String?) {
@@ -482,24 +534,38 @@ class AppPrefs(private val context: Context) {
      * человек выходил из аккаунта, заходил в другой и видел чужую подписку:
      * остаток трафика, срок и список серверов оставались от предыдущего.
      */
-    suspend fun clearSession() {
-        setTokens(null, null, null)
-        context.dataStore.edit { p: androidx.datastore.preferences.core.MutablePreferences ->
-            p.remove(Keys.USER_JSON)
-            p.remove(Keys.SUB_URL)
-            p.remove(Keys.SERVERS_RAW)
-            p.remove(Keys.SUB_USERINFO)
-            p.remove(Keys.SELECTED_SUBSCRIPTION)
-            p.remove(Keys.SELECTED_SERVER)
-            val prefixes = listOf(
-                "servers_raw_",
-                "sub_url_",
-                "sub_userinfo_",
-                "selected_server_",
-                "selected_server_key_",
-            )
-            val stale = p.asMap().keys.filter { key -> prefixes.any { key.name.startsWith(it) } }
-            stale.forEach { p.remove(it) }
+    suspend fun clearSession(expectedSession: String? = null, reason: String? = null): Boolean = sessionMutex.withLock {
+        if (expectedSession != null && sessionId != expectedSession) return@withLock false
+        withContext(NonCancellable) {
+            context.dataStore.edit { p ->
+                p.remove(Keys.SESSION_ID)
+                p.remove(Keys.PENDING_PURCHASE)
+                p.remove(Keys.ACCESS_TOKEN)
+                p.remove(Keys.REFRESH_TOKEN)
+                p.remove(Keys.ACCESS_EXPIRES_AT)
+                if (reason != null) p[Keys.SESSION_END] = reason else p.remove(Keys.SESSION_END)
+                p.remove(Keys.USER_JSON)
+                p.remove(Keys.SUB_URL)
+                p.remove(Keys.SERVERS_RAW)
+                p.remove(Keys.SUB_USERINFO)
+                p.remove(Keys.SELECTED_SUBSCRIPTION)
+                p.remove(Keys.SELECTED_SERVER)
+                val prefixes = listOf(
+                    "servers_raw_",
+                    "sub_url_",
+                    "sub_userinfo_",
+                    "selected_server_",
+                    "selected_server_key_",
+                )
+                val stale = p.asMap().keys.filter { key -> prefixes.any { key.name.startsWith(it) } }
+                stale.forEach { p.remove(it) }
+            }
+            cachedSessionEnd = reason
+            cachedAccessToken = null
+            cachedRefreshToken = null
+            cachedAccessExpiresAt = 0L
+            session.value = null
         }
+        true
     }
 }

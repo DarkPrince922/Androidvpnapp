@@ -6,6 +6,7 @@ import com.darkprince.vpn.data.repo.DeepLinkAuthEvent
 import com.darkprince.vpn.di.ServiceLocator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -56,12 +57,15 @@ class AuthViewModel : ViewModel() {
         // чужая подписка отпускается сама, как только заработает своя, —
         // следим за этим, чтобы экраны сразу перестроились
         viewModelScope.launch {
-            prefs.guestSubUrlFlow.collect { url ->
-                _state.value = _state.value.copy(
-                    usingSharedSubscription = url != null,
-                    guestMode = url != null && !auth.isLoggedIn,
-                )
-            }
+            combine(prefs.sessionIdFlow, prefs.guestSubUrlFlow) { id, url -> id to url }
+                .collect { (id, url) ->
+                    _state.value = _state.value.copy(
+                        loggedIn = id != null,
+                        usingSharedSubscription = url != null,
+                        guestMode = url != null && id == null,
+                        sessionEnded = prefs.cachedSessionEnd.takeIf { id == null },
+                    )
+                }
         }
     }
 

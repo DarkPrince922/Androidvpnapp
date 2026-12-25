@@ -229,18 +229,37 @@ val GraphitePalette = AppPalette(
     glassBorder = Color(0xFF1B1F3B).copy(alpha = 0.09f),
 )
 
+/** Та же нейтральная тёмная палитра, что в десктопном клиенте. */
+val AlpinePalette = NightPalette.copy(
+    id = "alpine", title = "Альпы", subtitle = "Горное озеро и мятный акцент",
+    background = Color(0xFF161D22),
+    panel = Color(0xFF1D272D),
+    glowAlpha = 0f,
+    glassFill = Color(0xFF1D272D),
+    glassBorder = Color(0xFF303B41),
+    scheme = NightScheme.copy(
+        primary = Color(0xFF9DE3C3),
+        onPrimary = Color(0xFF142A21),
+        primaryContainer = Color(0xFF253E38),
+        secondary = Color(0xFF78ABCC),
+        onBackground = Color(0xFFF0F3F4),
+        surface = Color(0xFF1D272D),
+        onSurface = Color(0xFFF0F3F4),
+        onSurfaceVariant = Color(0xFFA4B2BB),
+        surfaceVariant = Color(0xFF253138),
+        surfaceContainer = Color(0xFF202B31),
+        surfaceContainerHigh = Color(0xFF26333B),
+        outline = Color(0xFF303B41),
+    ),
+)
+
 /** Все темы в том порядке, в каком они показываются в настройках. */
-val AppPalettes = listOf(NightPalette, SunsetPalette, IndigoPalette, GraphitePalette)
+val AppPalettes = listOf(AlpinePalette, NightPalette, SunsetPalette, IndigoPalette, GraphitePalette)
 
-/**
- * Тема по сохранённому идентификатору. Неизвестный — это или тема из будущей
- * версии после отката, или порченая настройка; в обоих случаях лучше показать
- * фирменную «Ночь», чем упасть.
- */
 fun paletteById(id: String?): AppPalette =
-    AppPalettes.firstOrNull { it.id == id } ?: NightPalette
+    AppPalettes.firstOrNull { it.id == id } ?: AlpinePalette
 
-val LocalPalette = staticCompositionLocalOf { NightPalette }
+val LocalPalette = staticCompositionLocalOf { AlpinePalette }
 
 /**
  * Шрифт один — Inter: нейтральный, хорошо читается мелко и красиво
@@ -305,7 +324,7 @@ private val AppShapes = Shapes(
 )
 
 @Composable
-fun AppTheme(palette: AppPalette = NightPalette, content: @Composable () -> Unit) {
+fun AppTheme(palette: AppPalette = AlpinePalette, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalPalette provides palette) {
         MaterialTheme(
             colorScheme = palette.scheme,

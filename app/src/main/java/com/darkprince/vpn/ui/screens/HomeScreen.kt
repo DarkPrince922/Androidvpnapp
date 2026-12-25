@@ -1,43 +1,37 @@
 package com.darkprince.vpn.ui.screens
 
-import com.darkprince.vpn.ui.theme.LoadingDots
 import android.os.SystemClock
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.draw.shadow
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,10 +42,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.ui.draw.rotate
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -64,33 +55,36 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.darkprince.vpn.core.model.ProxyProfile
+import com.darkprince.vpn.ui.theme.AlpineScene
 import com.darkprince.vpn.ui.theme.AquaIcon
 import com.darkprince.vpn.ui.theme.AquaIconView
 import com.darkprince.vpn.ui.theme.BrandColors
 import com.darkprince.vpn.ui.theme.GroupCard
-import com.darkprince.vpn.ui.theme.ServiceDownBanner
 import com.darkprince.vpn.ui.theme.LocalBottomInset
-import com.darkprince.vpn.ui.theme.glass
-import com.darkprince.vpn.ui.theme.leadingEmoji
+import com.darkprince.vpn.ui.theme.LocalPalette
+import com.darkprince.vpn.ui.theme.PrinceMark
+import com.darkprince.vpn.ui.theme.ServiceDownBanner
 import com.darkprince.vpn.ui.theme.ink
 import com.darkprince.vpn.ui.theme.nameWithoutEmoji
 import com.darkprince.vpn.ui.vm.HomeUiState
@@ -99,8 +93,8 @@ import com.darkprince.vpn.ui.vm.Notice
 import com.darkprince.vpn.vpn.TrafficStats
 import com.darkprince.vpn.vpn.VpnState
 import com.darkprince.vpn.vpn.VpnStateStore
-import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 fun formatBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes Б"
@@ -109,13 +103,6 @@ fun formatBytes(bytes: Long): String {
     val mb = kb / 1024.0
     if (mb < 1024) return String.format(Locale.getDefault(), "%.1f МБ", mb)
     return String.format(Locale.getDefault(), "%.2f ГБ", mb / 1024.0)
-}
-
-/** Объём на две части — число и единица, как на плитке: «1,24» и «ГБ». */
-private fun splitBytes(bytes: Long): Pair<String, String> {
-    val text = formatBytes(bytes)
-    val i = text.lastIndexOf(' ')
-    return text.substring(0, i) to text.substring(i + 1)
 }
 
 @Composable
@@ -127,6 +114,7 @@ fun HomeScreen(
     /** Открыть «Тарифы»; null — раздела нет (гостевой доступ), ссылку не показываем. */
     onOpenPlans: (() -> Unit)? = null,
 ) {
+    val compact by viewModel.compactHome.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
     val stats by viewModel.vpnStats.collectAsStateWithLifecycle()
@@ -161,6 +149,8 @@ fun HomeScreen(
     }
 
     HomeContent(
+        compact = compact,
+        onCompactChange = viewModel::setCompactHome,
         state = state,
         vpnState = vpnState,
         stats = stats,
@@ -179,12 +169,7 @@ fun HomeScreen(
     )
 }
 
-/**
- * Главный экран «Аквы» — лента. Вверху компактная кнопка подключения со
- * статусом, ниже подписка и полный список серверов: отдельной вкладки
- * «Серверы» нет. Без привязки к модели: все данные приходят параметрами,
- * поэтому его же рисует отладочный просмотр с поддельными данными.
- */
+/** На телефоне одна лента, на широком экране список и подключение видны рядом. */
 @Composable
 fun HomeContent(
     state: HomeUiState,
@@ -202,118 +187,40 @@ fun HomeContent(
     onSelectServer: (Int) -> Unit = {},
     onPing: () -> Unit = {},
     onRefresh: () -> Unit = {},
+    compact: Boolean = false,
+    onCompactChange: (Boolean) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
-    val connected = vpnState == VpnState.CONNECTED
-    val sub = remember(state) { summarizeSubscription(state) }
+    val palette = LocalPalette.current
+    val sub = remember(state.subscription, state.subUserInfo, state.subscriptions, state.selectedSubscriptionId) {
+        summarizeSubscription(state)
+    }
     val server = state.servers.getOrNull(state.selectedServer)
-    val serverName = server?.name?.let(::nameWithoutEmoji)
-    val locked = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING
-    // «🇩🇪 Германия · Франкфурт»: флаг рядом с названием, как у крупных клиентов
-    val serverLabel = serverName?.let { name ->
-        listOfNotNull(server?.name?.let(::leadingEmoji), name).joinToString(" ")
-    }
-
-    val scroll = rememberScrollState()
-    // фон узнаёт о прокрутке и двигает пятна; уходим с экрана — сбрасываем
-    LaunchedEffect(scroll) {
-        androidx.compose.runtime.snapshotFlow { scroll.value }.collect {
-            com.darkprince.vpn.ui.theme.BackgroundScroll.offset.floatValue = it.toFloat()
-        }
-    }
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { com.darkprince.vpn.ui.theme.BackgroundScroll.offset.floatValue = 0f }
-    }
-    val backdrop = com.darkprince.vpn.ui.theme.LocalPalette.current.background
-
-    Box(Modifier.fillMaxSize()) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll),
-    ) {
-        // --- шапка: название и, пока подключены, сервер со временем ---
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 24.dp, end = 24.dp, top = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "DARKPRINCE",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Light,
-                letterSpacing = 1.8.sp,
-                color = ink(0.8f),
+    val connected = vpnState == VpnState.CONNECTED
+    val connecting = vpnState == VpnState.CONNECTING
+    val density = LocalDensity.current
+    val bottom = maxOf(LocalBottomInset.current, with(density) { WindowInsets.ime.getBottom(this).toDp() })
+    var query by rememberSaveable(state.serversSubId) { mutableStateOf("") }
+    var byPing by rememberSaveable { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val summary: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth()) {
+            if (!compact) {
+                AlpineScene(Modifier.fillMaxWidth().aspectRatio(2.6f).clip(RoundedCornerShape(12.dp)))
+                Spacer(Modifier.height(14.dp))
+            }
+            ConnectionControls(
+                vpnState, server?.name?.let(::nameWithoutEmoji), connectedSince, stats,
+                compact, onPowerClick,
             )
-            AnimatedVisibility(visible = connected, enter = fadeIn(), exit = fadeOut()) {
-                // в шапке место узкое: флаг, город и время; страну опускаем
-                val short = serverName?.substringAfter(" · ")?.let { city ->
-                    listOfNotNull(server?.name?.let(::leadingEmoji), city).joinToString(" ")
-                }
-                ConnectedSubtitle(short ?: serverLabel, connectedSince, Modifier.padding(start = 12.dp), fontSize = 13.sp)
+            if (vpnState == VpnState.ERROR) {
+                Text(vpnError ?: "Не удалось подключиться", color = scheme.error,
+                    fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             }
-        }
-
-        // --- кнопка слева, статус справа ---
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 24.dp, end = 24.dp, top = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PowerDisc(vpnState = vpnState, onClick = onPowerClick, discSize = 88.dp, rings = false)
-            Spacer(Modifier.width(18.dp))
-            AnimatedContent(
-                targetState = vpnState,
-                transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(200)) },
-                label = "status",
-            ) { current ->
-                Column {
-                    Text(
-                        when (current) {
-                            VpnState.CONNECTED -> "Защищено"
-                            VpnState.CONNECTING -> "Подключение…"
-                            VpnState.ERROR -> "Не подключено"
-                            VpnState.DISCONNECTED -> "Не защищено"
-                        },
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.8).sp,
-                        ),
-                        color = if (current == VpnState.ERROR) scheme.error else scheme.onBackground,
-                        maxLines = 1,
-                    )
-                    Text(
-                        when (current) {
-                            VpnState.CONNECTED ->
-                                "↓ ${formatBytes(stats.downlinkBytes)} · ↑ ${formatBytes(stats.uplinkBytes)}"
-                            VpnState.CONNECTING -> serverLabel ?: ""
-                            VpnState.ERROR -> vpnError ?: "Не удалось подключиться"
-                            else -> "Нажмите, чтобы подключиться"
-                        },
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (current == VpnState.CONNECTED) scheme.primary else ink(0.6f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
-        }
-
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            // --- подписка ---
             SubscriptionCard(
-                state = state,
-                sub = sub,
-                locked = locked,
-                onSelectSubscription = onSelectSubscription,
-                onOpenPlans = onOpenPlans,
-                modifier = Modifier.padding(top = 18.dp),
+                state = state, sub = sub, locked = connected || connecting,
+                onSelectSubscription = onSelectSubscription, onOpenPlans = onOpenPlans,
+                modifier = Modifier.padding(top = 12.dp),
             )
 
             // --- то, о чём нужно сказать сейчас ---
@@ -369,83 +276,175 @@ fun HomeContent(
                 )
             }
 
-            // --- серверы: прямо на главной ---
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 6.dp, top = 20.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (state.servers.isEmpty()) "СЕРВЕРЫ" else "СЕРВЕРЫ · ${state.servers.size}",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.6.sp,
-                    color = scheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                GlassChip(onClick = onPing) {
-                    if (state.pinging) {
-                        LoadingDots(color = scheme.primary)
-                    } else {
-                        AquaIconView(AquaIcon.Speed, ink(0.8f), size = 15.dp, stroke = 1.6f)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text("Пинг", fontSize = 12.sp)
-                }
-                Spacer(Modifier.width(8.dp))
-                GlassChip(onClick = onRefresh) {
-                    AquaIconView(AquaIcon.Refresh, ink(0.8f), size = 15.dp, stroke = 1.6f)
-                }
-            }
-            if (state.servers.isEmpty()) {
-                Text(
-                    "Список серверов пуст. Проверьте подписку.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 6.dp),
-                )
-            } else {
-                Column(Modifier.fillMaxWidth().glass()) {
-                    state.servers.forEachIndexed { index, item ->
-                        if (index > 0) HorizontalDivider(color = ink(0.07f), thickness = 1.dp)
-                        ServerRow(
-                            server = item,
-                            selected = index == state.selectedServer,
-                            ping = state.pings[item.key],
-                            pinging = state.pinging,
-                            onClick = { onSelectServer(index) },
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(24.dp + LocalBottomInset.current))
         }
     }
-    // Мягкое затухание под статус-баром: пока прокрутили, строки не обрезаются
-    // жёсткой линией, а растворяются.
-    Box(
-        Modifier
-            .align(Alignment.TopCenter)
-            .fillMaxWidth()
-            .height(28.dp)
-            .graphicsLayer { alpha = (scroll.value / 120f).coerceIn(0f, 1f) }
-            .background(Brush.verticalGradient(listOf(backdrop.copy(alpha = 0.92f), Color.Transparent)))
-    )
-    // итог обновления всплывает сверху и уходит сам
-    NoticeToast(notice, Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
+
+    Box(Modifier.fillMaxSize().padding(bottom = bottom)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+        Column(Modifier.fillMaxSize()) {
+            HomeHeader(compact) {
+                focus.clearFocus()
+                onCompactChange(!compact)
+            }
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val split = !compact && maxWidth >= 660.dp
+                Row(Modifier.fillMaxSize()) {
+                    ServerList(
+                        state = state, query = query, onQuery = { query = it },
+                        byPing = byPing, onSort = { byPing = !byPing },
+                        onSelectServer = onSelectServer, onPing = onPing, onRefresh = onRefresh,
+                        summary = if (split) null else summary,
+                        compact = compact,
+                        modifier = Modifier.weight(if (split) .42f else 1f)
+                            .background(if (split) palette.panel else Color.Transparent),
+                    )
+                    if (split) {
+                        Column(Modifier.weight(.58f).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                            summary()
+                        }
+                    }
+                }
+            }
+        }
+        NoticeToast(notice, Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
     }
 }
 
-/** Небольшая стеклянная кнопка-чип: «Пинг», «Обновить». */
 @Composable
-private fun GlassChip(onClick: () -> Unit, content: @Composable () -> Unit) {
-    Row(
-        modifier = Modifier
-            .height(32.dp)
-            .glass(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) { content() }
+private fun HomeHeader(compact: Boolean, onToggle: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val scale = LocalDensity.current.fontScale
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        PrinceMark(Modifier.size(21.dp, 25.dp))
+        Spacer(Modifier.width(9.dp))
+        Row(Modifier.weight(1f)) {
+            Text("DarkPrince", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (scale < 1.5f) Text(" VPN", fontSize = 17.sp, color = scheme.onSurfaceVariant, maxLines = 1)
+        }
+        val label = if (compact) "Развернуть" else "Компактно"
+        Row(
+            Modifier.widthIn(min = 48.dp).heightIn(min = 52.dp).clip(RoundedCornerShape(10.dp))
+                .semantics { contentDescription = label }
+                .clickable(role = Role.Button, onClick = onToggle).padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+        ) {
+            val tint = if (compact) scheme.primary else scheme.onSurfaceVariant
+            AquaIconView(if (compact) AquaIcon.Expand else AquaIcon.Collapse, tint, size = 18.dp)
+            if (scale < 1.15f) {
+                Spacer(Modifier.width(6.dp))
+                Text(label, color = tint, fontSize = 12.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionControls(
+    state: VpnState, serverName: String?, since: Long?, stats: TrafficStats,
+    compact: Boolean, onPowerClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val connected = state == VpnState.CONNECTED
+    val connecting = state == VpnState.CONNECTING
+    val enabled = !connecting && (connected || serverName != null)
+    val status = when (state) {
+        VpnState.CONNECTED -> "Подключено"
+        VpnState.CONNECTING -> "Подключение…"
+        VpnState.DISCONNECTED -> "Отключено"
+        VpnState.ERROR -> "Ошибка"
+    }
+    val dot = when (state) {
+        VpnState.CONNECTED -> scheme.primary
+        VpnState.CONNECTING -> BrandColors.Warning
+        VpnState.DISCONNECTED -> scheme.onSurfaceVariant
+        VpnState.ERROR -> scheme.error
+    }
+    val button: @Composable (Modifier) -> Unit = { modifier ->
+        val tint = when {
+            !enabled -> scheme.onSurfaceVariant
+            connected -> scheme.onSurface
+            else -> scheme.onPrimary
+        }
+        Row(
+            modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+                .background(if (!connected && enabled) scheme.primary else ink(.08f))
+                .clickable(enabled = enabled, role = Role.Button, onClick = onPowerClick)
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (connecting) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = tint, strokeWidth = 2.dp)
+            } else {
+                if (compact) {
+                    AquaIconView(AquaIcon.Power, tint, size = 18.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(if (connected) "Отключить" else "Подключить",
+                    color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = compact || maxWidth < 308.dp || LocalDensity.current.fontScale > 1.12f
+        Column {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).background(dot, CircleShape))
+                        Spacer(Modifier.width(8.dp))
+                        Text(status, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-.4).sp)
+                    }
+                    Text(serverName ?: "Выберите сервер", color = scheme.onSurfaceVariant,
+                        fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (!stacked) button(Modifier.padding(start = 6.dp))
+                if (compact && connected) SessionTimer(since)
+            }
+            if (stacked) button(Modifier.padding(top = 10.dp).fillMaxWidth())
+        }
+    }
+    if (connected && !compact) {
+        HorizontalDivider(Modifier.padding(vertical = 11.dp), color = ink(.11f))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column {
+                StatLabel("Время")
+                SessionTimer(since)
+            }
+            Column {
+                StatLabel("Получено")
+                StatValue(formatBytes(stats.downlinkBytes))
+            }
+            Column {
+                StatLabel("Отправлено")
+                StatValue(formatBytes(stats.uplinkBytes))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatLabel(label: String) {
+    Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun StatValue(text: String) {
+    Text(text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+}
+
+@Composable
+private fun SessionTimer(since: Long?) {
+    var now by remember(since) { mutableStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(since) {
+        while (since != null) {
+            now = SystemClock.elapsedRealtime()
+            delay(1000)
+        }
+    }
+    StatValue(formatDuration(((now - (since ?: now)) / 1000).coerceAtLeast(0)))
 }
 
 @Composable
@@ -457,12 +456,6 @@ private fun SubscriptionWarning(text: String, color: Color) {
         modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 10.dp),
     )
 }
-
-/** «VLESS · Reality»: первое слово — протокол заглавными, остальное с большой буквы. */
-private fun protocolText(server: ProxyProfile): String =
-    server.transportParts.take(2).mapIndexed { i, part ->
-        if (i == 0) part.uppercase() else part.replaceFirstChar { it.uppercase() }
-    }.joinToString(" · ").ifBlank { "—" }
 
 // ------------------------------------------------------------------
 // Подписка
@@ -561,7 +554,8 @@ private fun SubscriptionCard(
         Column(
             Modifier
                 .fillMaxWidth()
-                .glass()
+                .clip(RoundedCornerShape(10.dp))
+                .background(ink(.05f))
                 .animateContentSize()
                 .clickable {
                     when {
@@ -569,18 +563,18 @@ private fun SubscriptionCard(
                         else -> onOpenPlans?.invoke()
                     }
                 }
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(34.dp).clip(RoundedCornerShape(12.dp)).background(ink(0.08f)),
+                    Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(ink(0.08f)),
                     contentAlignment = Alignment.Center,
                 ) { AquaIconView(AquaIcon.Shield, ink(0.8f), size = 18.dp, stroke = 1.5f) }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         sub.title,
-                        fontSize = 19.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.3).sp,
                         maxLines = 1,
@@ -592,7 +586,7 @@ private fun SubscriptionCard(
                             sub.untilShort != null -> "до ${sub.untilShort}"
                             else -> "Срок неизвестен"
                         },
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (lockHint) BrandColors.Warning else scheme.onSurfaceVariant,
                         maxLines = 1,
@@ -609,15 +603,15 @@ private fun SubscriptionCard(
                     }
                     Text(
                         if (expired) "Истекла" else "${sub.daysLeft} ${daysWord(sub.daysLeft)}",
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = tint,
                         maxLines = 1,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(tint.copy(alpha = 0.14f))
-                            .border(1.dp, tint.copy(alpha = 0.32f), RoundedCornerShape(50))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .border(1.dp, tint.copy(alpha = 0.32f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
                 if (multi) {
@@ -734,276 +728,9 @@ private fun daysWord(days: Int): String {
     }
 }
 
-// ------------------------------------------------------------------
-// Кнопка подключения
-// ------------------------------------------------------------------
-
-/**
- * Стеклянный диск 176 dp в двух кольцах (244 и 300 dp). Выключено — диск
- * серый и тусклый, подключено — аквамариновый, на нём щит с галочкой.
- * Идёт подключение — вокруг диска бежит дуга. Цвет проявляется плавно.
- */
-@Composable
-private fun PowerDisc(
-    vpnState: VpnState,
-    onClick: () -> Unit,
-    discSize: androidx.compose.ui.unit.Dp = 180.dp,
-    rings: Boolean = true,
-) {
-    val k = discSize.value / 180f
-    val on = vpnState == VpnState.CONNECTED
-    val busy = vpnState == VpnState.CONNECTING
-    val spec = tween<Color>(500)
-
-    val light = com.darkprince.vpn.ui.theme.LocalPalette.current.isLight
-    val accent = MaterialTheme.colorScheme.primary
-    // На светлых темах «стекло» диска — белое, а подключённый — акцентный:
-    // белые тона светлого диска на светлом фоне не видны вовсе.
-    val ringColor by animateColorAsState(
-        if (on) accent.copy(alpha = 0.20f) else ink(if (light) 0.10f else 0.08f), spec, label = "ring",
-    )
-    val borderColor by animateColorAsState(
-        if (on) Color.White.copy(alpha = 0.55f) else ink(if (light) 0.14f else 0.18f), spec, label = "border",
-    )
-    // Выключено — стекло, включено — залитая аквамариновая «кнопка»:
-    // состояние читается с вытянутой руки.
-    val top by animateColorAsState(
-        when {
-            on -> Color(0xFF7BF7E8)
-            light -> Color.White.copy(alpha = 0.95f)
-            else -> ink(0.14f)
-        }, spec, label = "top",
-    )
-    val mid by animateColorAsState(
-        when {
-            on -> Color(0xFF00BFB0)
-            light -> Color.White.copy(alpha = 0.7f)
-            else -> ink(0.07f)
-        }, spec, label = "mid",
-    )
-    val bottom by animateColorAsState(
-        when {
-            on -> Color(0xFF0092A8)
-            light -> Color.White.copy(alpha = 0.55f)
-            else -> ink(0.04f)
-        }, spec, label = "bottom",
-    )
-    val iconColor by animateColorAsState(
-        when {
-            on -> Color(0xFF04302D)
-            else -> ink(if (light) 0.62f else 0.78f)
-        }, spec, label = "icon",
-    )
-    val glow by animateColorAsState(
-        if (on) Color(0xFF00E6D2).copy(alpha = if (light) 0.35f else 0.55f) else Color.Transparent,
-        spec, label = "glow",
-    )
-    val rim = if (on) Color.White.copy(alpha = 0.55f) else if (light) Color.White else ink(0.22f)
-
-    Box(contentAlignment = Alignment.Center) {
-        // кольца ничего не зажимают: они крупнее самой полосы
-        if (rings) {
-            Box(Modifier.requiredSize(300.dp).border(1.dp, ringColor, CircleShape))
-            Box(Modifier.requiredSize(244.dp).border(1.dp, ringColor, CircleShape))
-        }
-
-        // свечение под включённой кнопкой
-        Box(
-            Modifier
-                .requiredSize(discSize * 1.39f)
-                .background(Brush.radialGradient(listOf(glow, Color.Transparent)), CircleShape)
-        )
-
-        val shape = CircleShape
-        Box(
-            modifier = Modifier
-                .size(discSize)
-                .clip(shape)
-                // 160° в CSS — от верхнего левого угла к нижнему правому, почти по диагонали
-                .background(Brush.linearGradient(0f to top, 0.7f to mid, 1f to bottom, start = Offset(0f, 0f), end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)))
-                .border(1.dp, borderColor, shape)
-                .drawBehind {
-                    // блик по верхней кромке, как inset 0 1px rgba(255,255,255,.25)
-                    drawArc(
-                        color = rim,
-                        startAngle = 205f,
-                        sweepAngle = 130f,
-                        useCenter = false,
-                        topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
-                        size = Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()),
-                        style = Stroke(1.dp.toPx(), cap = StrokeCap.Round),
-                    )
-                }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Button,
-                    onClickLabel = if (on) "Отключить" else "Подключить",
-                    onClick = onClick,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            AnimatedContent(
-                targetState = on,
-                transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(200)) },
-                label = "discIcon",
-            ) { connected ->
-                if (connected) {
-                    AquaIconView(AquaIcon.ShieldCheck, iconColor, size = (72 * k).dp, stroke = 1.5f)
-                } else {
-                    AquaIconView(AquaIcon.Power, iconColor, size = (66 * k).dp, stroke = 1.4f)
-                }
-            }
-        }
-
-        if (busy) ConnectingArc(discSize + 12.dp)
-    }
-}
-
-/** Бегущая дуга вокруг диска, пока идёт подключение. */
-@Composable
-private fun ConnectingArc(diameter: androidx.compose.ui.unit.Dp) {
-    val accent = MaterialTheme.colorScheme.primary
-    val turn by rememberInfiniteTransition(label = "connecting").animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
-        label = "turn",
-    )
-    androidx.compose.foundation.Canvas(Modifier.requiredSize(diameter)) {
-        drawArc(
-            color = accent,
-            startAngle = turn,
-            sweepAngle = 90f,
-            useCenter = false,
-            style = Stroke(2.dp.toPx(), cap = StrokeCap.Round),
-        )
-    }
-}
-
-// ------------------------------------------------------------------
-// Время, плитки, строки
-// ------------------------------------------------------------------
-
-/**
- * «Германия · 00:42:17». Время тикает здесь, а не в модели экрана: раз в
- * секунду меняется одна строка, и перерисовывать ради неё весь экран незачем.
- */
-@Composable
-private fun ConnectedSubtitle(
-    serverName: String?,
-    since: Long?,
-    modifier: Modifier = Modifier,
-    fontSize: androidx.compose.ui.unit.TextUnit = 15.sp,
-) {
-    var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(since) {
-        while (since != null) {
-            now = SystemClock.elapsedRealtime()
-            delay(1000)
-        }
-    }
-    val elapsed = since?.let { started -> ((now - started) / 1000).coerceAtLeast(0) }
-    val label = listOfNotNull(
-        serverName?.takeIf { it.isNotBlank() },
-        elapsed?.let(::formatDuration),
-    ).joinToString(" · ")
-    Text(
-        label,
-        fontSize = fontSize,
-        fontWeight = FontWeight.Medium,
-        color = MaterialTheme.colorScheme.primary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier,
-    )
-}
-
 /** Секунды как «00:42:17». */
 private fun formatDuration(seconds: Long): String =
     String.format(Locale.US, "%02d:%02d:%02d", seconds / 3600, seconds % 3600 / 60, seconds % 60)
-
-@Composable
-private fun TrafficRow(icon: AquaIcon, label: String, value: String, unit: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(ink(0.08f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            AquaIconView(icon, ink(0.8f), size = 18.dp, stroke = 1.5f)
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(label, fontSize = 16.sp, maxLines = 1)
-        Spacer(Modifier.weight(1f))
-        Text(value, fontSize = 19.sp, fontWeight = FontWeight.Light, maxLines = 1)
-        Text(
-            unit,
-            fontSize = 12.sp,
-            color = ink(0.5f),
-            modifier = Modifier.padding(start = 3.dp, top = 3.dp),
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun InfoRow(
-    icon: AquaIcon,
-    label: String,
-    value: String,
-    onClick: (() -> Unit)? = null,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(ink(0.08f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            AquaIconView(icon, ink(0.8f), size = 18.dp, stroke = 1.5f)
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(label, fontSize = 16.sp, maxLines = 1)
-        Spacer(Modifier.width(12.dp))
-        AnimatedContent(
-            targetState = value,
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterEnd,
-            transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(150)) },
-            label = "infoValue",
-        ) { text ->
-            Text(
-                text,
-                fontSize = 14.5.sp,
-                color = ink(0.62f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = androidx.compose.ui.text.style.TextAlign.End,
-            )
-        }
-    }
-}
-
-@Composable
-private fun InfoDivider() {
-    HorizontalDivider(color = ink(0.07f), thickness = 1.dp)
-}
 
 @Composable
 private fun UpdateDialog(
@@ -1073,33 +800,6 @@ private fun UpdateDialog(
             TextButton(onClick = onDismiss, enabled = !busy) { Text("Не сейчас") }
         },
     )
-}
-
-/** «день остался», «дня осталось», «дней осталось». */
-private fun daysLeftWord(days: Int): String {
-    val last2 = days % 100
-    val last = days % 10
-    return when {
-        last2 in 11..14 -> "дней осталось"
-        last == 1 -> "день остался"
-        last in 2..4 -> "дня осталось"
-        else -> "дней осталось"
-    }
-}
-
-/** Дата окончания словами: «20 августа 2028». null — даты нет. */
-private fun untilLabel(raw: String?, expireUnix: Long?): String? {
-    val instant = runCatching {
-        when {
-            raw != null -> runCatching { java.time.OffsetDateTime.parse(raw).toInstant() }
-                .getOrElse { java.time.LocalDateTime.parse(raw).toInstant(java.time.ZoneOffset.UTC) }
-            expireUnix != null && expireUnix > 0 -> java.time.Instant.ofEpochSecond(expireUnix)
-            else -> null
-        }
-    }.getOrNull() ?: return null
-    return java.time.format.DateTimeFormatter
-        .ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru"))
-        .format(instant.atZone(java.time.ZoneId.systemDefault()))
 }
 
 /**

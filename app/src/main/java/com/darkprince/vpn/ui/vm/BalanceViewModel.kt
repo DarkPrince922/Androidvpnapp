@@ -67,6 +67,7 @@ class BalanceViewModel : ViewModel() {
     }
 
     fun refresh() {
+        val owner = ServiceLocator.prefs.sessionId ?: return
         _state.value = _state.value.copy(loading = true, error = null)
         viewModelScope.launch {
             try {
@@ -80,6 +81,7 @@ class BalanceViewModel : ViewModel() {
                 val kopeks = balance.balanceKopeks
                     ?: balance.balanceRubles?.let { (it * 100).toLong() }
                 val pending = ServiceLocator.pendingPurchases.load()
+                if (owner != ServiceLocator.prefs.sessionId) return@launch
                 _state.value = _state.value.copy(
                     balanceKopeks = kopeks,
                     methods = methods,
@@ -137,6 +139,8 @@ class BalanceViewModel : ViewModel() {
      */
     private suspend fun completePurchase(pending: PendingPurchase, balanceKopeks: Long) {
         if (balanceKopeks < pending.priceKopeks || _state.value.completingPurchase) return
+        val purchases = ServiceLocator.pendingPurchases
+        if (!purchases.belongsToCurrentSession(pending)) return
         _state.value = _state.value.copy(completingPurchase = true, error = null)
         val subs = ServiceLocator.subscriptionRepository
         val current = try {
@@ -149,8 +153,11 @@ class BalanceViewModel : ViewModel() {
             _state.value = _state.value.copy(completingPurchase = false)
             return
         }
+        if (!purchases.consume(pending)) {
+            _state.value = _state.value.copy(completingPurchase = false, pendingPurchase = null)
+            return
+        }
         if (pending.alreadyDone(current)) {
-            ServiceLocator.pendingPurchases.clear()
             _state.value = _state.value.copy(
                 completingPurchase = false,
                 pendingPurchase = null,
@@ -158,14 +165,19 @@ class BalanceViewModel : ViewModel() {
             )
             return
         }
+        val owner = com.darkprince.vpn.data.prefs.SessionKey(requireNotNull(pending.ownerSession))
         val result = when (pending.kind) {
-            "renew" -> subs.renewChecked(pending.periodDays, pending.subscriptionId)
-            "switch" -> subs.switchTariff(pending.subscriptionId ?: 0L, pending.tariffId ?: 0L, pending.periodDays)
-            else -> subs.purchaseTariffChecked(pending.tariffId ?: 0L, pending.periodDays)
+            "renew" -> subs.renewChecked(pending.periodDays, pending.subscriptionId, owner)
+            "switch" -> subs.switchTariff(pending.subscriptionId ?: 0L, pending.tariffId ?: 0L, pending.periodDays, owner)
+            "buy" -> subs.purchaseTariffChecked(pending.tariffId ?: 0L, pending.periodDays, owner)
+            else -> PurchaseResult.Failed("Неизвестный тип заказа")
+        }
+        if (!purchases.belongsToCurrentSession(pending)) {
+            _state.value = _state.value.copy(completingPurchase = false, pendingPurchase = null)
+            return
         }
         when (result) {
             PurchaseResult.Ok -> {
-                ServiceLocator.pendingPurchases.clear()
                 _state.value = _state.value.copy(
                     completingPurchase = false,
                     pendingPurchase = null,
@@ -180,7 +192,6 @@ class BalanceViewModel : ViewModel() {
                 _state.value = _state.value.copy(completingPurchase = false, pendingPurchase = updated)
             }
             is PurchaseResult.Failed -> {
-                ServiceLocator.pendingPurchases.clear()
                 _state.value = _state.value.copy(
                     completingPurchase = false,
                     pendingPurchase = null,
@@ -193,8 +204,9 @@ class BalanceViewModel : ViewModel() {
 
     /** Человек передумал: пополнение останется просто пополнением. */
     fun cancelPendingPurchase() {
+        val pending = _state.value.pendingPurchase ?: return
         viewModelScope.launch {
-            ServiceLocator.pendingPurchases.clear()
+            ServiceLocator.pendingPurchases.consume(pending)
             _state.value = _state.value.copy(pendingPurchase = null)
         }
     }

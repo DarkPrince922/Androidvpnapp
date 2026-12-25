@@ -148,7 +148,10 @@ interface BedolagaApi {
     suspend fun purchaseOptions(): JsonElement
 
     @POST("cabinet/subscription/purchase-tariff")
-    suspend fun purchaseTariff(@Body body: PurchaseTariffRequest): RawJson
+    suspend fun purchaseTariff(
+        @Body body: PurchaseTariffRequest,
+        @retrofit2.http.Tag owner: com.darkprince.vpn.data.prefs.SessionKey? = null,
+    ): RawJson
 
     // --- Устройства и трафик ---
 
@@ -227,6 +230,7 @@ interface BedolagaApi {
     suspend fun renew(
         @Body body: RenewRequest,
         @Query("subscription_id") subscriptionId: Long? = null,
+        @retrofit2.http.Tag owner: com.darkprince.vpn.data.prefs.SessionKey? = null,
     ): RawJson
 
     // --- Автопродление, смена тарифа, перевыпуск ссылки ---
@@ -268,6 +272,7 @@ interface BedolagaApi {
     suspend fun tariffSwitch(
         @Body body: TariffSwitchRequest,
         @Query("subscription_id") subscriptionId: Long? = null,
+        @retrofit2.http.Tag owner: com.darkprince.vpn.data.prefs.SessionKey? = null,
     ): RawJson
 
     /** Удалить истёкшую или отключённую подписку. Действующую бот не удаляет. */

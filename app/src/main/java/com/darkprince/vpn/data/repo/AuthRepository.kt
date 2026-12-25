@@ -35,9 +35,7 @@ class AuthRepository(
 
     private suspend fun saveSession(auth: AuthResponse) {
         if (auth.accessToken != null) {
-            prefs.setTokens(auth.accessToken, auth.refreshToken, auth.expiresIn)
-            // вошли — причина прошлого обрыва больше не новость
-            prefs.clearSessionEndReason()
+            prefs.setTokens(auth.accessToken, auth.refreshToken, auth.expiresIn, userId = auth.user?.id)
         }
         auth.user?.let { prefs.setUserJson(client.json.encodeToString(it)) }
     }

@@ -46,17 +46,24 @@ fun ThemePicker(
     onSelect: (AppPalette) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        AppPalettes.forEach { palette ->
-            ThemeSwatch(
-                palette = palette,
-                selected = palette.id == selectedId,
-                onClick = { onSelect(palette) },
-                modifier = Modifier.weight(1f),
-            )
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
+        val columns = when {
+            maxWidth >= 390.dp -> 5
+            maxWidth >= 222.dp -> 3
+            else -> 2
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AppPalettes.chunked(columns).forEach { group ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    group.forEach { palette ->
+                        ThemeSwatch(
+                            palette = palette, selected = palette.id == selectedId,
+                            onClick = { onSelect(palette) }, modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
         }
     }
 }

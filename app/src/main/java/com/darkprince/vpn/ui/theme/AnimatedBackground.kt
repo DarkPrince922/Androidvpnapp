@@ -2,6 +2,7 @@ package com.darkprince.vpn.ui.theme
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,7 +44,14 @@ fun AnimatedBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    // Сохраняем один контейнер для NavHost, даже при смене темы на экране настроек.
+    Box(modifier.fillMaxSize().appBackground(), content = content)
+}
+
+@Composable
+private fun Modifier.appBackground(): Modifier {
     val palette = LocalPalette.current
+    if (palette.glowAlpha == 0f) return background(palette.background)
     val vpnState by VpnStateStore.state.collectAsState()
     val live by animateFloatAsState(
         targetValue = if (vpnState == VpnState.CONNECTED) 1f else 0f,
@@ -58,32 +66,27 @@ fun AnimatedBackground(
     val onAlphas = listOf(1f, 0.8f, 0.6f).map { it * palette.glowAlpha }
     val offAlphas = if (palette.isLight) onAlphas.map { it * 0.5f } else listOf(0.20f, 0.16f, 0.14f)
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .drawBehind {
-                drawRect(palette.background)
-                val w = size.width
-                val h = size.height
-                // Параллакс: пятна едут вверх вслед за прокруткой, но медленнее
-                // самого экрана; верхнее тает, нижнее чуть крепнет — свет
-                // «стекает» к списку.
-                val scroll = BackgroundScroll.offset.floatValue
-                val progress = (scroll / (h * 0.8f)).coerceIn(0f, 1f)
-                val blobs = listOf(
-                    Triple(Offset(50.dp.toPx(), h * 0.100f - scroll * 0.20f), 150.dp.toPx(), 0),
-                    Triple(Offset(w - 35.dp.toPx(), h * 0.519f - scroll * 0.12f), 165.dp.toPx(), 1),
-                    Triple(Offset(80.dp.toPx(), h * 0.963f - scroll * 0.06f), 140.dp.toPx(), 2),
-                )
-                val weight = floatArrayOf(1f - 0.65f * progress, 1f - 0.2f * progress, 1f + 0.35f * progress)
-                for ((center, core, i) in blobs) {
-                    val color = if (palette.isLight) onColors[i] else lerp(offColors[i], onColors[i], live)
-                    val alpha = (offAlphas[i] + (onAlphas[i] - offAlphas[i]) * live) * weight[i]
-                    blob(center, core, color, alpha)
-                }
-            },
-        content = content,
-    )
+    return drawBehind {
+        drawRect(palette.background)
+        val w = size.width
+        val h = size.height
+        // Параллакс: пятна едут вверх вслед за прокруткой, но медленнее
+        // самого экрана; верхнее тает, нижнее чуть крепнет — свет
+        // «стекает» к списку.
+        val scroll = BackgroundScroll.offset.floatValue
+        val progress = (scroll / (h * 0.8f)).coerceIn(0f, 1f)
+        val blobs = listOf(
+            Triple(Offset(50.dp.toPx(), h * 0.100f - scroll * 0.20f), 150.dp.toPx(), 0),
+            Triple(Offset(w - 35.dp.toPx(), h * 0.519f - scroll * 0.12f), 165.dp.toPx(), 1),
+            Triple(Offset(80.dp.toPx(), h * 0.963f - scroll * 0.06f), 140.dp.toPx(), 2),
+        )
+        val weight = floatArrayOf(1f - 0.65f * progress, 1f - 0.2f * progress, 1f + 0.35f * progress)
+        for ((center, core, i) in blobs) {
+            val color = if (palette.isLight) onColors[i] else lerp(offColors[i], onColors[i], live)
+            val alpha = (offAlphas[i] + (onAlphas[i] - offAlphas[i]) * live) * weight[i]
+            blob(center, core, color, alpha)
+        }
+    }
 }
 
 /**

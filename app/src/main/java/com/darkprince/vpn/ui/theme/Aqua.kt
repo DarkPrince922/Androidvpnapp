@@ -1,27 +1,15 @@
 package com.darkprince.vpn.ui.theme
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Spacer
-import kotlin.math.roundToInt
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.runtime.State
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.Layout
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,20 +17,18 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -51,17 +37,15 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Density
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
 
 /**
  * «Аква»: общие кирпичики — стекло, тонкие линейные значки и нижняя панель.
@@ -115,8 +99,13 @@ enum class AquaIcon(val d: String) {
     Down("M12 4v16M5 13l7 7 7-7"),
     Up("M12 20V4M5 11l7-7 7 7"),
     Bolt("M13 3L5 13.5h6L10 21l8-10.5h-6z"),
+    Collapse("M4 3l8 6 8-6M4 21l8-6 8 6"),
+    Expand("M4 9l8-6 8 6M4 15l8 6 8-6"),
+    Sort("M4 6h16M4 12h11M4 18h6"),
+    Close("M6 6l12 12M6 18 18 6"),
     Search("M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M16 16l4.5 4.5"),
     Refresh("M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"),
+    Clock("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2"),
     Speed("M4 16a8 8 0 1 1 16 0M12 16l4-5"),
     More("M5 12h.01M12 12h.01M19 12h.01"),
     Alert("M12 6v7M12 17.5h.01"),
@@ -169,21 +158,8 @@ val LocalNavHidden = androidx.compose.runtime.compositionLocalOf<androidx.compos
 
 data class AquaNavItem(val route: String, val label: String, val icon: AquaIcon)
 
-/** Насколько пункт «выбран» при текущей позиции: 1 — на месте, 0 — дальше чем в шаге. */
-private fun nearOf(position: Float, index: Int): Float = (1f - abs(position - index)).coerceIn(0f, 1f)
+val BottomBarHeight = 62.dp
 
-/**
- * Нижняя панель: плавающий остров на плотной подложке. Выбранный пункт
- * раскрывается: рядом со значком появляется подпись, а пункт лежит на
- * прямоугольнике с мягким скруглением и тонкой рамкой акцента. Остальные
- * пункты — только значки, поэтому не тесно и при шести разделах (у админа).
- *
- * Движение ведёт одно число — позиция выбранного пункта, — и читается оно
- * только в фазах раскладки и рисования: подписи постоянно на месте и меняют
- * лишь ширину и прозрачность, поэтому на каждом кадре ничего не
- * пересоздаётся и не перекомпоновывается. Подключены — акцент
- * аквамариновый, нет — белый.
- */
 @Composable
 fun AquaNavBar(
     items: List<AquaNavItem>,
@@ -192,154 +168,27 @@ fun AquaNavBar(
     onSelect: (AquaNavItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val palette = LocalPalette.current
     val scheme = MaterialTheme.colorScheme
-    val position = animateFloatAsState(
-        targetValue = selectedIndex.coerceAtLeast(0).toFloat(),
-        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
-        label = "navPosition",
-    )
-    val activeColor = if (connected || palette.isLight) scheme.primary else scheme.onBackground
-    val accent = scheme.primary
-    val inactive = scheme.onSurfaceVariant
-
-    val islandShape = RoundedCornerShape(28.dp)
-    // Остров должен читаться как отдельный предмет, а не как полоса внизу:
-    // плотная подложка, тонкая рамка и мягкая тень.
-    val base = if (palette.isLight) Color.White.copy(alpha = 0.96f) else palette.panel.copy(alpha = 0.96f)
-    val border = if (palette.isLight) ink(0.09f) else accent.copy(alpha = 0.20f)
-    Box(
-        modifier = modifier
-            // системные кнопки навигации рисуются поверх приложения
-            .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)
-            .fillMaxWidth()
-            .height(68.dp)
-            .shadow(
-                elevation = 18.dp,
-                shape = islandShape,
-                ambientColor = Color.Black.copy(alpha = 0.35f),
-                spotColor = Color.Black.copy(alpha = 0.35f),
-            )
-            .clip(islandShape)
-            .background(base)
-            .border(1.dp, border, islandShape),
-    ) {
-        Layout(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 6.dp),
-            content = {
-                items.forEachIndexed { index, item ->
-                    NavCell(item, index, position, inactive, activeColor, accent) { onSelect(item) }
-                }
-            },
-        ) { measurables, constraints ->
-            // ширина пункта = доля от общей, выбранный в 2,6 раза шире остальных
-            val pos = position.value
-            val weights = measurables.indices.map { 1f + 1.6f * nearOf(pos, it) }
-            val sum = weights.sum()
-            val total = constraints.maxWidth
-            val cellHeight = 54.dp.roundToPx().coerceAtMost(constraints.maxHeight)
-            var used = 0
-            val placeables = measurables.mapIndexed { i, m ->
-                val w = if (i == measurables.lastIndex) total - used
-                else (total * weights[i] / sum).roundToInt()
-                used += w
-                m.measure(Constraints.fixed(w.coerceAtLeast(0), cellHeight))
-            }
-            layout(total, constraints.maxHeight) {
-                var x = 0
-                val y = (constraints.maxHeight - cellHeight) / 2
-                placeables.forEach { p ->
-                    p.placeRelative(x, y)
-                    x += p.width
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NavCell(
-    item: AquaNavItem,
-    index: Int,
-    position: State<Float>,
-    inactive: Color,
-    active: Color,
-    accent: Color,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(21.dp)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .drawBehind {
-                // подсветка и рамка растут вместе с «выбранностью»
-                val near = nearOf(position.value, index)
-                val radius = CornerRadius(21.dp.toPx())
-                drawRoundRect(accent.copy(alpha = 0.14f * near), cornerRadius = radius)
-                drawRoundRect(
-                    accent.copy(alpha = 0.45f * near),
-                    cornerRadius = radius,
-                    style = Stroke(1.dp.toPx()),
-                )
-            }
-            // без волны нажатия: прямоугольная вспышка рядом с подсветкой
-            // выглядела бы грубо
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClickLabel = item.label,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            modifier = Modifier.wrapContentSize(Alignment.Center, unbounded = true),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // значок в двух цветах: один гаснет, другой проявляется
-            Box {
-                AquaIconView(
-                    item.icon, inactive, size = 23.dp, stroke = 1.4f,
-                    modifier = Modifier.graphicsLayer { alpha = 1f - nearOf(position.value, index) },
-                )
-                AquaIconView(
-                    item.icon, active, size = 23.dp, stroke = 1.4f,
-                    modifier = Modifier.graphicsLayer { alpha = nearOf(position.value, index) },
-                )
-            }
-            // Подпись не растёт вслед за системным масштабом шрифта дальше
-            // 1,1: раскрытый пункт и так занимает почти треть панели.
-            val density = LocalDensity.current
-            CompositionLocalProvider(
-                LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1.1f))
+    Row(modifier.fillMaxWidth().background(LocalPalette.current.panel)
+        .navigationBarsPadding().height(BottomBarHeight)) {
+        items.forEachIndexed { index, item ->
+            val selected = index == selectedIndex
+            val color = if (selected) scheme.primary else scheme.onSurfaceVariant
+            Column(
+                Modifier.weight(1f).fillMaxSize()
+                    .selectable(selected, role = Role.Tab, onClick = { onSelect(item) }),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(
-                    item.label,
-                    color = active,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        // место под подпись растёт вместе с пунктом, чтобы значок
-                        // у закрытых пунктов оставался по центру
-                        .layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity))
-                            val near = nearOf(position.value, index)
-                            val shown = (placeable.width * near).roundToInt()
-                            val gap = (7.dp.toPx() * near).roundToInt()
-                            layout(shown + gap, placeable.height) { placeable.placeRelative(gap, 0) }
-                        }
-                        .graphicsLayer { alpha = ((nearOf(position.value, index) - 0.35f) / 0.65f).coerceIn(0f, 1f) },
-                )
+                val icon = if (connected && item.icon == AquaIcon.Home) AquaIcon.ShieldCheck else item.icon
+                AquaIconView(icon, color, size = 22.dp, stroke = if (selected) 2f else 1.6f)
+                Text(item.label, color = color, fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
-
 
 /** Стеклянное поле поиска: значок слева, подсказка, клавиша «Поиск» на клавиатуре. */
 @Composable

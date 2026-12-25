@@ -564,24 +564,28 @@ class PlansViewModel : ViewModel() {
      * а после зачисления эта покупка оплатится сама.
      */
     private fun buy(pending: PendingPurchase, success: String, block: suspend () -> PurchaseResult) {
+        val owner = ServiceLocator.prefs.sessionId ?: return
+        val cabinet = ServiceLocator.prefs.cachedBaseUrl
         _state.update { it.copy(purchasing = true, error = null, info = null) }
         viewModelScope.launch {
             when (val result = block()) {
                 PurchaseResult.Ok -> {
-                    ServiceLocator.pendingPurchases.clear()
+                    ServiceLocator.pendingPurchases.clear(owner)
                     _state.update { it.copy(purchasing = false, info = success) }
                     refresh()
                 }
                 is PurchaseResult.NotEnough -> {
                     val snapshot = runOrNull { repo.subscriptions() }.orEmpty()
                         .associate { it.id to it.endDate }
-                    ServiceLocator.pendingPurchases.save(
+                    val saved = ServiceLocator.pendingPurchases.save(
                         pending.copy(
+                            ownerSession = owner,
+                            cabinet = cabinet,
                             missingKopeks = result.missingKopeks ?: pending.priceKopeks,
                             endDatesBefore = snapshot,
                         )
                     )
-                    _state.update { it.copy(purchasing = false, needTopUp = true) }
+                    _state.update { it.copy(purchasing = false, needTopUp = saved) }
                 }
                 is PurchaseResult.Failed -> _state.update { it.copy(purchasing = false, error = result.message) }
             }

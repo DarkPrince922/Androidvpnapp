@@ -17,6 +17,7 @@ import com.darkprince.vpn.data.api.dto.SubscriptionListItem
 import com.darkprince.vpn.data.api.dto.SubscriptionStatusResponse
 import com.darkprince.vpn.data.api.dto.TrafficPurchaseRequest
 import com.darkprince.vpn.data.prefs.AppPrefs
+import com.darkprince.vpn.data.prefs.SessionKey
 import com.darkprince.vpn.di.ServiceLocator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -122,14 +123,16 @@ class SubscriptionRepository(
         val url = parseSharedSubscription(rawLink)
             ?: return "Ссылка не распознана. Нужна ссылка на подписку или QR из приложения владельца."
         return try {
-            prefs.setGuestSubUrl(url)
             val (servers, _) = withContext(Dispatchers.IO) { downloadSubscription(null, url) }
             if (servers.isEmpty()) {
-                prefs.setGuestSubUrl(null)
                 "По ссылке не нашлось серверов. Проверьте, что подписка активна."
-            } else null
+            } else {
+                prefs.setGuestSubUrl(url)
+                null
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            prefs.setGuestSubUrl(null)
             "Не удалось загрузить подписку: ${e.userMessage()}"
         }
     }
@@ -210,21 +213,19 @@ class SubscriptionRepository(
             if (!forceRefresh) {
                 cachedServersFor(subId)?.let { return@withContext it }
             }
-            try {
-                val url = resolveSubscriptionUrl()
-                    ?: throw IllegalStateException("Нет активной подписки")
-                val result = downloadSubscription(subId, url)
-                // своя подписка заработала — чужую отпускаем, чтобы не занимать
-                // место в лимите устройств владельца
-                val guestUrl = prefs.cachedGuestSubUrl
-                if (guestUrl != null && url != guestUrl && result.first.isNotEmpty()) {
-                    prefs.setGuestSubUrl(null)
-                }
-                result
-            } catch (e: Exception) {
-                // сеть/сервер недоступны — работаем с сохранённой копией подписки
-                cachedServersFor(subId) ?: throw e
+            val url = resolveSubscriptionUrl()
+                ?: throw IllegalStateException("Нет активной подписки")
+            val result = downloadSubscription(subId, url)
+            // При принудительном обновлении только новые узлы означают успех.
+            // Сохранённую копию экран уже получил отдельно.
+            if (result.first.isEmpty()) throw IllegalStateException("Подписка не содержит доступных серверов")
+            // своя подписка заработала — чужую отпускаем, чтобы не занимать
+            // место в лимите устройств владельца
+            val guestUrl = prefs.cachedGuestSubUrl
+            if (guestUrl != null && url != guestUrl && result.first.isNotEmpty()) {
+                prefs.setGuestSubUrl(null)
             }
+            result
         }
 
     /**
@@ -294,11 +295,12 @@ class SubscriptionRepository(
             val body = response.body?.string().orEmpty()
             val userInfo = response.header("subscription-userinfo")?.let(::parseUserInfo)
             val profiles = LinkParser.parseSubscriptionContent(body)
-            if (profiles.isNotEmpty()) prefs.setServersRawFor(subId, body)
+            if (profiles.isEmpty()) return@use profiles to null
+            prefs.setServersRawFor(subId, body)
             // Плитка и автоподключение поднимают VPN по сохранённому узлу. Без
             // этого после сброса ссылки или правки узла в панели они
             // подключались бы со старыми ключами, пока не откроешь приложение.
-            if (profiles.isNotEmpty() && subId == prefs.selectedSubscriptionFlow.first()) {
+            if (subId == prefs.selectedSubscriptionFlow.first()) {
                 com.darkprince.vpn.vpn.XVpnService.refreshSavedProfile(ServiceLocator.appContext, profiles)
             }
             if (userInfo != null) {
@@ -437,12 +439,12 @@ class SubscriptionRepository(
     }
 
     /** То же, что [purchaseTariff], но нехватку денег отличает от прочих ошибок. */
-    suspend fun purchaseTariffChecked(tariffId: Long, periodDays: Int): PurchaseResult =
-        attemptPurchase { api.purchaseTariff(PurchaseTariffRequest(tariffId, periodDays)) }
+    suspend fun purchaseTariffChecked(tariffId: Long, periodDays: Int, owner: SessionKey? = null): PurchaseResult =
+        attemptPurchase { api.purchaseTariff(PurchaseTariffRequest(tariffId, periodDays), owner) }
 
     /** То же, что [renew], но нехватку денег отличает от прочих ошибок. */
-    suspend fun renewChecked(periodDays: Int, subscriptionId: Long?): PurchaseResult =
-        attemptPurchase { api.renew(RenewRequest(periodDays), subscriptionId) }
+    suspend fun renewChecked(periodDays: Int, subscriptionId: Long?, owner: SessionKey? = null): PurchaseResult =
+        attemptPurchase { api.renew(RenewRequest(periodDays), subscriptionId, owner) }
 
     suspend fun purchaseTariff(tariffId: Long, periodDays: Int): String? = try {
         api.purchaseTariff(PurchaseTariffRequest(tariffId, periodDays))
@@ -538,8 +540,8 @@ class SubscriptionRepository(
     }
 
     /** Нехватку денег отличаем от прочих ошибок — как при покупке. */
-    suspend fun switchTariff(subscriptionId: Long, tariffId: Long, periodDays: Int): PurchaseResult = try {
-        api.tariffSwitch(TariffSwitchRequest(tariffId, periodDays), subscriptionId)
+    suspend fun switchTariff(subscriptionId: Long, tariffId: Long, periodDays: Int, owner: SessionKey? = null): PurchaseResult = try {
+        api.tariffSwitch(TariffSwitchRequest(tariffId, periodDays), subscriptionId, owner)
         PurchaseResult.Ok
     } catch (e: retrofit2.HttpException) {
         if (e.code() == 402) PurchaseResult.NotEnough(e.missingAmountKopeks())

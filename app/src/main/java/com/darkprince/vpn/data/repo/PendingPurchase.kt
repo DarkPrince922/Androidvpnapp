@@ -42,6 +42,8 @@ data class PendingPurchase(
      */
     val endDatesBefore: Map<Long, String?> = emptyMap(),
     val createdAt: Long = System.currentTimeMillis(),
+    val ownerSession: String? = null,
+    val cabinet: String? = null,
 ) {
     val isStale: Boolean get() = System.currentTimeMillis() - createdAt > TTL_MS
 
@@ -67,23 +69,39 @@ data class PendingPurchase(
 }
 
 class PendingPurchaseStore(private val prefs: AppPrefs) {
-    private val json = Json { ignoreUnknownKeys = true }
+    // createdAt имеет динамическое значение по умолчанию. Оно всегда должно попасть
+    // на диск для проверки срока и сравнения заказа при одновременных запросах.
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    fun belongsToCurrentSession(pending: PendingPurchase): Boolean =
+        pending.ownerSession != null && pending.ownerSession == prefs.sessionId &&
+            pending.cabinet == prefs.cachedBaseUrl && !pending.isStale
 
     suspend fun load(): PendingPurchase? {
+        val owner = prefs.sessionId ?: return null
         val raw = prefs.pendingPurchaseJson() ?: return null
         val pending = runCatching { json.decodeFromString(PendingPurchase.serializer(), raw) }.getOrNull()
-        if (pending == null || pending.isStale) {
-            clear()
+        if (pending == null || !belongsToCurrentSession(pending)) {
+            prefs.updatePendingPurchase(owner, null, expected = raw)
             return null
         }
         return pending
     }
 
-    suspend fun save(pending: PendingPurchase) {
-        prefs.setPendingPurchaseJson(json.encodeToString(PendingPurchase.serializer(), pending))
+    suspend fun save(pending: PendingPurchase): Boolean {
+        if (!belongsToCurrentSession(pending)) return false
+        return prefs.updatePendingPurchase(
+            requireNotNull(pending.ownerSession), json.encodeToString(PendingPurchase.serializer(), pending)
+        )
     }
 
-    suspend fun clear() = prefs.setPendingPurchaseJson(null)
+    // Удаляем именно проверенный заказ до запроса. Второй обработчик уже не сможет его отправить.
+    suspend fun consume(pending: PendingPurchase): Boolean =
+        belongsToCurrentSession(pending) && prefs.updatePendingPurchase(
+            requireNotNull(pending.ownerSession), null, json.encodeToString(PendingPurchase.serializer(), pending)
+        )
+
+    suspend fun clear(owner: String) = prefs.updatePendingPurchase(owner, null)
 }
 
 /** Чем закончилась попытка купить или продлить. */

@@ -3,6 +3,7 @@ package com.darkprince.vpn.ui.screens
 import com.darkprince.vpn.ui.theme.LoadingDots
 import com.darkprince.vpn.ui.theme.LoadingCapsule
 import com.darkprince.vpn.ui.theme.ServiceDownBanner
+import com.darkprince.vpn.ui.theme.WinterScene
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -80,7 +81,7 @@ fun LoginScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -92,6 +93,7 @@ fun LoginScreen(
                 // соотношение сторон исходника: иначе высота поедет от плотности
                 .aspectRatio(1200f / 280f),
         )
+        WinterScene(Modifier.padding(top = 6.dp))
         ServiceDownBanner(
             "Вход и регистрация заработают, как только сервис вернётся. " +
                 "Если вам дали ссылку на подписку — подключиться по ней можно уже сейчас.",
@@ -125,7 +127,7 @@ fun LoginScreen(
             )
         }
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(12.dp))
 
         OutlinedTextField(
             value = email,
@@ -189,9 +191,9 @@ fun LoginScreen(
             Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(10.dp))
         OrDivider()
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(10.dp))
 
         if (state.waitingTelegram) {
             LoadingDots()
@@ -216,7 +218,7 @@ fun LoginScreen(
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(10.dp))
 
         if (upgradeMode) {
             // подписка по ссылке у гостя уже есть — здесь нужен только аккаунт

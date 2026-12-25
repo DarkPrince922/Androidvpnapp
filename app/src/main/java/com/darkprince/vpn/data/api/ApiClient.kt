@@ -2,6 +2,7 @@ package com.darkprince.vpn.data.api
 
 import com.darkprince.vpn.data.api.dto.RefreshRequest
 import com.darkprince.vpn.data.prefs.AppPrefs
+import com.darkprince.vpn.data.prefs.SessionKey
 import com.darkprince.vpn.core.xray.XrayConfigBuilder
 import com.darkprince.vpn.vpn.VpnState
 import com.darkprince.vpn.vpn.VpnStateStore
@@ -100,9 +101,17 @@ class ApiClient(private val prefs: AppPrefs) {
         val request = chain.request()
         val path = request.url.encodedPath
         val anonymous = anonymousPaths.any { path.contains(it) }
-        val token = validAccessToken()
+        val owner = request.tag(SessionKey::class.java)
+            ?: prefs.sessionId?.takeUnless { anonymous }?.let(::SessionKey)
+        val token = if (anonymous) null else validAccessToken()
+        if (owner != null && (token == null || owner.id != prefs.sessionId)) {
+            throw java.io.IOException("Сессия завершена")
+        }
         val newRequest = if (!anonymous && token != null) {
-            request.newBuilder().header("Authorization", "Bearer $token").build()
+            request.newBuilder()
+                .tag(SessionKey::class.java, owner)
+                .header("Authorization", "Bearer $token")
+                .build()
         } else request
         chain.proceed(newRequest)
     }
@@ -125,7 +134,8 @@ class ApiClient(private val prefs: AppPrefs) {
     }
 
     private val refreshMutex = Mutex()
-    @Volatile private var lastRefreshAt = 0L
+    private var lastRefreshAt = 0L
+    private var lastRefreshSession: String? = null
 
     /**
      * Обновляет пару токенов; возвращает актуальный access-токен или null.
@@ -133,18 +143,25 @@ class ApiClient(private val prefs: AppPrefs) {
      * разом, иначе отправил бы десяток одинаковых запросов на обновление.
      */
     suspend fun refreshTokens(force: Boolean = false): String? = refreshMutex.withLock {
+        val session = prefs.sessionId ?: return null
         val current = prefs.cachedAccessToken
         val stillValid = current != null &&
             prefs.cachedAccessExpiresAt > System.currentTimeMillis() + 60_000
         // пока мы ждали Mutex, токен мог обновить другой запрос
-        if (current != null && (stillValid && !force || System.currentTimeMillis() - lastRefreshAt < 10_000)) {
+        val recent = lastRefreshSession == session && System.currentTimeMillis() - lastRefreshAt < 10_000
+        if (current != null && (stillValid && !force || recent)) {
             return current
         }
         val refresh = prefs.cachedRefreshToken ?: return null
         try {
             val response = refreshApi.refresh(RefreshRequest(refresh))
             if (response.accessToken != null) {
-                prefs.setTokens(response.accessToken, response.refreshToken ?: refresh, response.expiresIn)
+                val updated = prefs.setTokens(
+                    response.accessToken, response.refreshToken ?: refresh, response.expiresIn,
+                    expectedSession = session,
+                )
+                if (!updated) return null
+                lastRefreshSession = session
                 lastRefreshAt = System.currentTimeMillis()
                 response.accessToken
             } else null
@@ -161,16 +178,16 @@ class ApiClient(private val prefs: AppPrefs) {
             // от чего-то по дороге, и трогать из-за него сессию нельзя.
             if (e.code() == 401) {
                 val detail = runCatching { e.response()?.errorBody()?.string() }.getOrNull()
-                prefs.noteSessionEnded(e.code(), detail)
-                com.darkprince.vpn.data.log.AppLog.write("сессия завершена сервером: 401 $detail")
-                prefs.setTokens(null, null, null)
+                if (prefs.expireSession(session, e.code(), detail)) {
+                    com.darkprince.vpn.data.log.AppLog.write("сессия завершена сервером: 401")
+                }
             } else {
                 com.darkprince.vpn.data.log.AppLog.write("обновление сессии не удалось: ${e.code()}")
             }
             null
         } catch (_: Exception) {
             // сеть/сервер недоступны — сессию не сбрасываем
-            prefs.cachedAccessToken
+            prefs.cachedAccessToken.takeIf { prefs.sessionId == session }
         }
     }
 
@@ -179,7 +196,10 @@ class ApiClient(private val prefs: AppPrefs) {
         if (response.request.header("Authorization") == null) return@Authenticator null
         val attempts = generateSequence(response) { it.priorResponse }.count()
         if (attempts >= 2) return@Authenticator null
+        val owner = response.request.tag(SessionKey::class.java)
+        if (owner != null && owner.id != prefs.sessionId) return@Authenticator null
         val newToken = runBlocking { refreshTokens(force = true) } ?: return@Authenticator null
+        if (owner != null && owner.id != prefs.sessionId) return@Authenticator null
         response.request.newBuilder()
             .header("Authorization", "Bearer $newToken")
             .build()

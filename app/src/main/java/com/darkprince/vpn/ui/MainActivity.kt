@@ -441,6 +441,17 @@ private fun AppRoot(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+    // Отзыв сессии может прийти с любого экрана. Убираем экраны прежнего аккаунта из стека.
+    LaunchedEffect(authState.sessionEnded, authState.loggedIn, authState.guestMode) {
+        if (authState.sessionEnded != null && !authState.loggedIn && currentRoute != null &&
+            currentRoute != "login" && currentRoute != "setup") {
+            XVpnService.forgetProfile(activity)
+            navController.navigate(if (authState.guestMode) "home" else "login") {
+                popUpTo(navController.graph.id) { inclusive = true }
+            }
+        }
+    }
+
     // гостю панель нужна не меньше: без неё нет ни «Ещё», ни выбора приложений
     val showBottomBar = (authState.loggedIn || authState.guestMode) &&
         currentRoute in bottomItems.map { it.route }
@@ -451,10 +462,11 @@ private fun AppRoot(
         .asPaddingValues().calculateBottomPadding()
     // Остров парит над списком: экраны сами оставляют внизу место под него,
     // а список едет под островом, а не обрезается по его верхней кромке.
-    val bottomInset = if (showBottomBar) 90.dp + navBarsBottom else 0.dp
+    val bottomInset = if (showBottomBar) com.darkprince.vpn.ui.theme.BottomBarHeight + navBarsBottom else 0.dp
 
     Scaffold(
         // фон рисует AnimatedBackground, поэтому сам Scaffold прозрачный
+        contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onBackground,
         containerColor = Color.Transparent,
     ) { innerPadding ->
       androidx.compose.runtime.CompositionLocalProvider(
@@ -936,23 +948,11 @@ private fun AppRoot(
             exit = androidx.compose.animation.slideOutVertically(tween(220)) { it } + fadeOut(tween(160)),
         ) {
             Box {
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .background(
-                            androidx.compose.ui.graphics.Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.55f to palette.background.copy(alpha = 0.85f),
-                                1f to palette.background.copy(alpha = 0.95f),
-                            )
-                        )
-                )
                 val selectedIndex = bottomItems.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
                 AquaNavBar(
                     items = bottomItems,
                     selectedIndex = selectedIndex,
                     connected = vpnNow == com.darkprince.vpn.vpn.VpnState.CONNECTED,
-                    modifier = Modifier.padding(top = 14.dp),
                     onSelect = { item ->
                         if (item.route == "home") {
                             // «Главная» всегда возвращает на корневой экран

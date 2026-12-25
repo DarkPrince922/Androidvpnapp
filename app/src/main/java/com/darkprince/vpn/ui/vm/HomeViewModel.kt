@@ -14,18 +14,13 @@ import com.darkprince.vpn.vpn.ServerPing
 import com.darkprince.vpn.vpn.VpnState
 import com.darkprince.vpn.vpn.VpnStateStore
 import com.darkprince.vpn.vpn.XVpnService
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import java.util.concurrent.ConcurrentHashMap
 
 /** Результат замера: >=0 — задержка в мс, -1 — сервер недоступен. */
 data class HomeUiState(
@@ -37,7 +32,7 @@ data class HomeUiState(
     val error: String? = null,
     /** Задержки по устойчивому имени узла, а не по номеру в списке. */
     val pings: Map<String, Long> = emptyMap(),
-    val pinging: Boolean = false,
+    val pingProgress: PingProgress? = null,
     /** Подписки пользователя; переключатель показываем, когда их больше одной. */
     val subscriptions: List<SubscriptionListItem> = emptyList(),
     val selectedSubscriptionId: Long? = null,
@@ -73,6 +68,14 @@ class HomeViewModel : ViewModel() {
     private val prefs = ServiceLocator.prefs
     private val updater = ServiceLocator.appUpdater
 
+    private val _compactHome = MutableStateFlow(prefs.cachedCompactHome)
+    val compactHome: StateFlow<Boolean> = _compactHome
+
+    fun setCompactHome(enabled: Boolean) {
+        _compactHome.value = enabled
+        viewModelScope.launch { prefs.setCompactHome(enabled) }
+    }
+
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state
 
@@ -107,6 +110,14 @@ class HomeViewModel : ViewModel() {
         _notice.value = null
     }
 
+    /**
+     * Текущее обновление. Новое отменяет прежнее: иначе прежнее, договорив с
+     * сервером позже, записывало поверх серверы и номер подписки, которые
+     * человек уже успел сменить.
+     */
+    private var refreshJob: Job? = null
+    private var pingJob: Job? = null
+
     init {
         checkUpdate()
         refresh(forceServers = true)
@@ -134,13 +145,6 @@ class HomeViewModel : ViewModel() {
      * человек кнопкой: автоматическое обновление при открытии экрана молчит,
      * иначе сообщение всплывало бы при каждом входе.
      */
-    /**
-     * Текущее обновление. Новое отменяет прежнее: иначе прежнее, договорив с
-     * сервером позже, записывало поверх серверы и номер подписки, которые
-     * человек уже успел сменить.
-     */
-    private var refreshJob: Job? = null
-
     /** Вход, выход, гостевой режим — какой сессии принадлежит то, что на экране. */
     private var session: Pair<Boolean, Boolean>? = null
 
@@ -156,6 +160,7 @@ class HomeViewModel : ViewModel() {
         session = now
         if (before == null || before == now) return
         refreshJob?.cancel()
+        pingJob?.cancel()
         _state.value = HomeUiState()
         refresh(forceServers = true)
     }
@@ -191,6 +196,7 @@ class HomeViewModel : ViewModel() {
             prefs.adoptLegacySelection(cachedId)
             subRepo.cachedServersFor(cachedId)?.let { (cachedServers, cachedInfo) ->
                 val selected = resolveSelected(cachedId, cachedServers)
+                resetPingIfChanged(cachedId, cachedServers)
                 _state.value = _state.value.copy(
                     serversSubId = cachedId,
                     servers = cachedServers,
@@ -227,7 +233,9 @@ class HomeViewModel : ViewModel() {
                 if ((e as? retrofit2.HttpException)?.code() == 404) null else _state.value.subscription
             }
             val fresh = try {
-                subRepo.fetchServers(forceRefresh = forceServers)
+                subRepo.fetchServers(forceRefresh = forceServers || notify)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (error == null) error = e.userMessage()
                 null
@@ -239,28 +247,22 @@ class HomeViewModel : ViewModel() {
                 .takeIf { _state.value.serversSubId == selectedId }
                 .orEmpty()
             val userInfo = fresh?.second ?: _state.value.subUserInfo
-            // Итог считаем до того, как ошибку погасит кэш: для полосы «ошибка
-            // или нет» важно, дошли ли мы до сервера, а не осталось ли что
-            // показать на экране.
-            if (notify) {
-                _notice.value = if (fresh != null) {
-                    Notice("Подписка обновлена", ok = true)
-                } else {
-                    Notice(error ?: "Не удалось обновить подписку", ok = false)
-                }
-            }
-            // Отмены одной мало: сетевые вызовы выше ловят Exception, а отмена
-            // корутины — тоже исключение, и её проглотили бы. Поэтому прямо
-            // перед записью сверяемся: если подписку сменили, пока мы ждали
-            // сервер, результат относится к прежней — молча выбрасываем.
             coroutineContext.ensureActive()
             if (prefs.selectedSubscriptionFlow.first() != selectedId) return@launch
             // если данные в итоге есть — сетевую ошибку не показываем
+            if (notify) {
+                _notice.value = when {
+                    fresh != null -> Notice("Подписка обновлена", ok = true)
+                    servers.isNotEmpty() -> Notice("Не удалось обновить подписку. Показан сохранённый список.", ok = false)
+                    else -> Notice(error ?: "Не удалось обновить подписку", ok = false)
+                }
+            }
             if (servers.isNotEmpty()) error = null
             // кабинет лежит — об этом уже говорит полоса «сервис недоступен»,
             // вторая строка с той же бедой только пугает
             if (com.darkprince.vpn.data.api.ServiceHealth.isDown) error = null
             val selected = resolveSelected(selectedId, servers)
+            resetPingIfChanged(selectedId, servers)
             _state.value = _state.value.copy(
                 subscription = sub,
                 subUserInfo = userInfo,
@@ -301,13 +303,14 @@ class HomeViewModel : ViewModel() {
             // серверы этой подписки уже могут лежать в кэше — показываем сразу
             val cached = subRepo.cachedServersFor(id)
             val cachedServers = cached?.first ?: emptyList()
+            val selected = resolveSelected(id, cachedServers)
+            resetPingIfChanged(id, cachedServers)
             _state.value = _state.value.copy(
                 selectedSubscriptionId = id,
                 serversSubId = id,
                 servers = cachedServers,
                 subUserInfo = cached?.second,
-                selectedServer = resolveSelected(id, cachedServers),
-                pings = emptyMap(),
+                selectedServer = selected,
             )
             refresh(forceServers = true)
         }
@@ -379,54 +382,43 @@ class HomeViewModel : ViewModel() {
     fun selectedProfile(): ProxyProfile? =
         _state.value.servers.getOrNull(_state.value.selectedServer)
 
-    /**
-     * Пинг до каждого сервера напрямую, мимо VPN — см. [ServerPing]. По четыре
-     * сервера одновременно.
-     */
-    /**
-     * Пинг без нажатия — как только список серверов оказался на экране.
-     *
-     * Раньше числа появлялись только по кнопке, и человек выбирал сервер
-     * вслепую. Меряем, только если хотя бы у одного сервера числа ещё нет:
-     * экран обновляется часто, и мерить каждый раз заново незачем.
-     */
+    // Смена подписки или набора серверов отменяет текущую очередь. Обычная
+    // перезагрузка тех же узлов не должна прерывать замер.
+    private fun resetPingIfChanged(id: Long?, servers: List<ProxyProfile>) {
+        val old = _state.value
+        if (old.serversSubId == id && old.servers.map { it.key }.toSet() == servers.map { it.key }.toSet()) return
+        pingJob?.cancel()
+        _state.update { it.copy(pings = emptyMap(), pingProgress = null) }
+    }
+
     private fun autoPing(servers: List<ProxyProfile>) {
-        if (servers.isEmpty()) return
         val known = _state.value.pings
-        if (servers.all { it.key in known }) return
-        pingAll()
+        if (servers.any { it.key !in known }) pingAll()
     }
 
     fun pingAll() {
-        if (_state.value.pinging) return
-        val servers = _state.value.servers
-        if (servers.isEmpty()) return
-        _state.value = _state.value.copy(pinging = true, pings = emptyMap())
-        viewModelScope.launch(Dispatchers.IO) {
-            val results = ConcurrentHashMap<String, Long>()
-            val semaphore = Semaphore(PING_PARALLEL)
-            coroutineScope {
-                servers.forEach { profile ->
-                    launch {
-                        semaphore.withPermit {
-                            val ms = ServerPing.measure(ServiceLocator.appContext, profile)
-                            results[profile.key] = ms
-                            // update, а не «прочитать и записать копию»: замер идёт в
-                            // фоновых потоках, и копия затирала то, что успело
-                            // поменяться на экране, — вплоть до серверов прежнего
-                            // аккаунта после выхода
-                            if (_state.value.servers === servers) {
-                                _state.update { it.copy(pings = results.toMap()) }
-                            }
-                            // Складываем замеры на диск: службе они понадобятся
-                            // при переборе запасных узлов, а мерить заново в
-                            // момент сбоя — это минуты без связи.
-                            ServiceLocator.prefs.savePings(results.toMap())
-                        }
-                    }
+        val state = _state.value
+        if (state.pingProgress != null || state.servers.isEmpty()) return
+        pingJob = viewModelScope.launch {
+            try {
+                val results = runPingBatch(
+                    servers = state.servers,
+                    measure = { ServerPing.measure(ServiceLocator.appContext, it) },
+                    onProgress = { progress -> _state.update { it.copy(pingProgress = progress) } },
+                )
+                // До последнего ответа сохраняем прежний порядок при сортировке по пингу.
+                _state.update { it.copy(pings = results, pingProgress = null) }
+                try {
+                    prefs.savePings(results)
+                } catch (_: java.io.IOException) {
+                    // Если запись на диск не удалась, оставляем свежие замеры на экране.
+                }
+            } finally {
+                // Отменённая очередь не должна сбросить индикаторы следующей.
+                if (pingJob === coroutineContext[Job]) {
+                    _state.update { it.copy(pingProgress = null) }
                 }
             }
-            _state.update { it.copy(pinging = false) }
         }
     }
 
@@ -485,10 +477,5 @@ class HomeViewModel : ViewModel() {
         val found = _update.value ?: return
         _update.value = null
         viewModelScope.launch { prefs.setHiddenUpdateCode(found.versionCode) }
-    }
-
-    private companion object {
-        /** Сколько серверов меряем одновременно. */
-        const val PING_PARALLEL = 4
     }
 }
