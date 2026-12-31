@@ -1,6 +1,5 @@
 package com.darkprince.vpn.ui.screens
 
-import com.darkprince.vpn.ui.theme.LoadingDots
 import com.darkprince.vpn.ui.theme.LoadingCapsule
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
@@ -20,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -29,6 +27,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -36,8 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import com.darkprince.vpn.ui.theme.rememberCopyText
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.darkprince.vpn.core.qr.QrUtils
@@ -54,7 +52,7 @@ fun ShareSubscriptionScreen(
     onShareLink: (String) -> Unit,
     onShareImage: (Bitmap, String) -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val copyText = rememberCopyText()
 
     // варианты для шаринга: каждая подписка со своей ссылкой
     val targets by produceState<List<ShareTarget>?>(initialValue = null) {
@@ -72,7 +70,7 @@ fun ShareSubscriptionScreen(
         }
     }
 
-    var selectedIndex by remember { mutableStateOf(0) }
+    var selectedIndex by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
 
     Column(
@@ -162,7 +160,7 @@ fun ShareSubscriptionScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = { clipboard.setText(AnnotatedString(target.url)) },
+                    onClick = { copyText(target.url) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Скопировать ссылку")

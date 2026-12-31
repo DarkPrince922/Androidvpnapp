@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 
 /**
  * Разделы панели.
@@ -94,6 +95,7 @@ enum class TicketFilter(val api: String?, val title: String) {
 
 data class AdminUiState(
     val isAdmin: Boolean = false,
+    val roleChecked: Boolean = false,
     /** Почему вкладки нет. Показывается только в отладочной сборке. */
     val checkReason: String = "ещё не спрашивали",
     val unlocked: Boolean = false,
@@ -164,9 +166,8 @@ class AdminViewModel : ViewModel() {
     private val _state = MutableStateFlow(AdminUiState())
     val state: StateFlow<AdminUiState> = _state
 
-    init {
-        checkAdmin()
-    }
+    private var retryCheck = false
+    private var initialRequest: kotlinx.coroutines.Job? = null
 
     /**
      * После входа или выхода. Замок тоже сбрасываем: подтверждение личности
@@ -175,12 +176,16 @@ class AdminViewModel : ViewModel() {
      */
     fun sessionChanged() {
         _state.value = AdminUiState()
+        retryCheck = false
         checkAdmin()
     }
 
     private fun checkAdmin() {
-        viewModelScope.launch {
+        initialRequest?.cancel()
+        initialRequest = viewModelScope.launch {
             val check = repository.isAdmin()
+            if (!isActive) return@launch
+            retryCheck = check.retry
             // Причина уходит в журнал, а не на экран: обычному человеку
             // незачем знать, что панель вообще существует, а нам нужно
             // отличать «не админ» от «спросить не удалось».
@@ -188,7 +193,7 @@ class AdminViewModel : ViewModel() {
                 lastLoggedReason = check.reason
                 AppLog.write("панель управления: ${check.reason}")
             }
-            _state.update { it.copy(isAdmin = check.admin, checkReason = check.reason) }
+            _state.update { it.copy(isAdmin = check.admin, roleChecked = !check.retry, checkReason = check.reason) }
             if (check.admin) loadCount()
         }
     }
@@ -199,10 +204,10 @@ class AdminViewModel : ViewModel() {
      * Первая проверка идёт при запуске и может не удаться на ровном месте:
      * сети ещё нет, токен просрочен. Одной неудачи не должно хватать, чтобы
      * панель пропала до перезапуска приложения, поэтому «Ещё» переспрашивает
-     * при каждом открытии.
+     * только после ошибки сети или кабинета.
      */
     fun recheck() {
-        if (_state.value.isAdmin) return
+        if (!retryCheck || initialRequest?.isActive == true) return
         checkAdmin()
     }
 

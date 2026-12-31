@@ -31,22 +31,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
+import com.darkprince.vpn.ui.theme.rememberCopyText
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkprince.vpn.data.api.dto.GiftTariffDto
@@ -228,7 +227,7 @@ private fun shareText(code: String, tariff: String?, days: Int?): String =
 
 @Composable
 private fun ReadyCard(ready: GiftReady, onShare: (String) -> Unit, onDone: () -> Unit) {
-    val clipboard = LocalClipboardManager.current
+    val copyText = rememberCopyText()
     GroupCard {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("🎁 Подарок готов", style = MaterialTheme.typography.titleLarge)
@@ -241,7 +240,7 @@ private fun ReadyCard(ready: GiftReady, onShare: (String) -> Unit, onDone: () ->
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                    .clickable { clipboard.setText(AnnotatedString(ready.code)) }
+                    .clickable { copyText(ready.code) }
                     .padding(14.dp),
             )
             Text(
@@ -278,10 +277,10 @@ private fun GiftForm(
     onBuy: (Long, Int, com.darkprince.vpn.ui.vm.GiftPayment, String, String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    var step by rememberSaveable { mutableStateOf(1) }
-    var tariffId by rememberSaveable { mutableStateOf(tariffs.first().id) }
+    var step by rememberSaveable { mutableIntStateOf(1) }
+    var tariffId by rememberSaveable { mutableLongStateOf(tariffs.first().id) }
     val tariff = tariffs.firstOrNull { it.id == tariffId } ?: tariffs.first()
-    var days by rememberSaveable(tariff.id) { mutableStateOf(tariff.periods.first().days) }
+    var days by rememberSaveable(tariff.id) { mutableIntStateOf(tariff.periods.first().days) }
     val period = tariff.periods.firstOrNull { it.days == days } ?: tariff.periods.first()
     var paymentKey by rememberSaveable { mutableStateOf<String?>(null) }
     // хватает на балансе — предлагаем его, нет — первую кассу

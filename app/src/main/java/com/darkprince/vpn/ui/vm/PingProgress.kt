@@ -15,19 +15,19 @@ data class PingProgress(
     val total: Int,
     val active: Set<String> = emptySet(),
     val results: Map<String, Long> = emptyMap(),
+    val targets: Set<String> = emptySet(),
 )
-
-private const val PING_PARALLEL = 4
 
 /** Вызывается на главном потоке. На IO уходит только блокирующий замер. */
 internal suspend fun runPingBatch(
     servers: List<ProxyProfile>,
-    measure: (ProxyProfile) -> Long,
+    parallelism: Int,
+    measure: suspend (ProxyProfile) -> Long,
     onProgress: (PingProgress) -> Unit,
 ): Map<String, Long> {
     val targets = servers.distinctBy { it.key }
-    val slots = Semaphore(PING_PARALLEL)
-    var progress = PingProgress(targets.size)
+    val slots = Semaphore(parallelism)
+    var progress = PingProgress(targets.size, targets = targets.mapTo(mutableSetOf()) { it.key })
     onProgress(progress)
     coroutineScope {
         targets.forEach { profile ->
@@ -56,3 +56,7 @@ internal suspend fun runPingBatch(
     }
     return progress.results
 }
+
+internal fun automaticTargets(servers: List<ProxyProfile>, selected: Int, known: Map<String, Long>) =
+    (listOfNotNull(servers.getOrNull(selected)) + servers)
+        .distinctBy { it.key }.take(2).filterNot { it.key in known }

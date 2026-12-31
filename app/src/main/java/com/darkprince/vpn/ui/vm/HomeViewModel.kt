@@ -19,10 +19,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** Результат замера: >=0 — задержка в мс, -1 — сервер недоступен. */
+/** Результат замера: >=0 — задержка в мс, -1 — нет ответа, -2 — метод недоступен. */
 data class HomeUiState(
     val subscription: SubscriptionStatusResponse? = null,
     val subUserInfo: SubscriptionUserInfo? = null,
@@ -63,10 +65,27 @@ data class HomeUiState(
  */
 data class Notice(val text: String, val ok: Boolean)
 
+internal fun confirmedAbsent(count: Int?, missing: Boolean, guestLink: Boolean) =
+    count == 0 && missing && !guestLink
+
 class HomeViewModel : ViewModel() {
     private val subRepo = ServiceLocator.subscriptionRepository
     private val prefs = ServiceLocator.prefs
     private val updater = ServiceLocator.appUpdater
+
+    val winter = prefs.winterFlow
+    val initialWinter get() = prefs.cachedWinter
+    val favorites = prefs.favoritesFlow
+    val pingMethod = prefs.pingMethodFlow
+
+    fun toggleFavorite(key: String) {
+        if (_state.value.servers.none { it.key == key }) return
+        viewModelScope.launch { prefs.toggleFavorite(key) }
+    }
+
+    fun setPingMethod(method: com.darkprince.vpn.core.model.PingMethod) {
+        viewModelScope.launch { prefs.setPingMethod(method) }
+    }
 
     private val _compactHome = MutableStateFlow(prefs.cachedCompactHome)
     val compactHome: StateFlow<Boolean> = _compactHome
@@ -117,15 +136,33 @@ class HomeViewModel : ViewModel() {
      */
     private var refreshJob: Job? = null
     private var pingJob: Job? = null
+    private var switchJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            prefs.pingMethodFlow.distinctUntilChanged().drop(1).collect {
+                pingJob?.cancel()
+                _state.update { state -> state.copy(pings = emptyMap(), pingProgress = null) }
+            }
+        }
+        viewModelScope.launch {
+            com.darkprince.vpn.data.api.NetworkMonitor.networkChanges.collect {
+                val next = ServerPing.physicalNetwork(ServiceLocator.appContext)
+                if (next != pingNetwork) {
+                    cancelPing()
+                    pingNetwork = next
+                    _state.update { state -> state.copy(pings = emptyMap()) }
+                    if (next != null) autoPing(_state.value.servers)
+                }
+            }
+        }
         checkUpdate()
-        refresh(forceServers = true)
+        refresh()
         // продлили, докупили, закончилась — срок и трафик на главной
         // обновляются сразу, без ожидания следующего захода
         viewModelScope.launch {
             com.darkprince.vpn.data.api.CabinetEvents.events.collect { event ->
-                if (event.type.startsWith("subscription.") || event.type == "autopay.success") refresh()
+                if (event.type.startsWith("subscription.") || event.type == "autopay.success") refresh(forceServers = true)
             }
         }
         // открыли без сети — когда она появится, догружаем сами
@@ -160,19 +197,25 @@ class HomeViewModel : ViewModel() {
         session = now
         if (before == null || before == now) return
         refreshJob?.cancel()
+        reminderJob?.cancel()
+        switchJob?.cancel()
         pingJob?.cancel()
         _state.value = HomeUiState()
-        refresh(forceServers = true)
+        refresh(forceServers = loggedIn)
     }
 
     /**
      * Напоминания приходят отдельным запросом и сами по себе: их сбой не
      * должен мешать подписке и серверам, поэтому ошибку просто глотаем.
      */
+    private var reminderJob: Job? = null
     private fun loadReminders() {
-        viewModelScope.launch {
+        reminderJob?.cancel()
+        val owner = prefs.sessionId
+        reminderJob = viewModelScope.launch {
             val cards = runCatching { ServiceLocator.apiClient.api.activeReminders() }.getOrNull() ?: return@launch
-            _state.update { it.copy(reminders = cards) }
+            coroutineContext.ensureActive()
+            if (owner == prefs.sessionId) _state.update { it.copy(reminders = cards) }
         }
     }
 
@@ -184,12 +227,21 @@ class HomeViewModel : ViewModel() {
         }
     }
 
+    fun clearProfiles() {
+        refreshJob?.cancel()
+        switchJob?.cancel()
+        pingJob?.cancel()
+        _notice.value = null
+        _state.value = HomeUiState()
+    }
+
     fun refresh(forceServers: Boolean = false, notify: Boolean = false) {
         _state.value = _state.value.copy(loading = true, error = null)
         if (notify) _notice.value = null
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             // 1) мгновенно показываем сохранённую подписку (работает офлайн)
+            val owner = prefs.sessionId
             val cachedId = prefs.selectedSubscriptionFlow.first()
             // до первого чтения: забрать наследство старого формата, иначе
             // подписке подсунется общий кэш от другой
@@ -209,7 +261,8 @@ class HomeViewModel : ViewModel() {
             var error: String? = null
             // null — список спросить не удалось; оставляем прежний, иначе
             // подписки пропадут с экрана из-за одной сетевой заминки
-            val subs = subRepo.subscriptions() ?: _state.value.subscriptions
+            val listed = subRepo.subscriptions()
+            val subs = listed ?: _state.value.subscriptions
             var selectedId = prefs.selectedSubscriptionFlow.first()
             if (subs.isNotEmpty() && subs.none { it.id == selectedId }) {
                 // выбранной подписки больше нет — берём активную, иначе первую
@@ -226,14 +279,32 @@ class HomeViewModel : ViewModel() {
             if (guest) _state.value = _state.value.copy(reminders = emptyList()) else loadReminders()
             // 404 — подписки правда нет; обрыв сети — это не «нет подписки»:
             // оставляем прежнюю карточку, а не пугаем «Нет активной подписки»
+            var missing = false
             val sub = if (guest) null else try {
                 subRepo.status()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                error = e.userMessage()
-                if ((e as? retrofit2.HttpException)?.code() == 404) null else _state.value.subscription
+                missing = (e as? retrofit2.HttpException)?.code() == 404
+                error = if (missing) "Нет активной подписки. Выберите тариф." else e.userMessage()
+                if (missing) null else _state.value.subscription
             }
-            val fresh = try {
-                subRepo.fetchServers(forceRefresh = forceServers || notify)
+            // Для удаления кэша нужны два подтверждения. При сетевой ошибке сохраняем офлайн-режим.
+            val noSubscription = confirmedAbsent(listed?.size, missing, prefs.cachedGuestSubUrl != null)
+            if (noSubscription) {
+                coroutineContext.ensureActive()
+                if (prefs.sessionId != owner || prefs.selectedSubscriptionFlow.first() != selectedId) return@launch
+                prefs.forgetSubscription(selectedId, owner, clearSelection = true)
+                if (selectedId != null) prefs.forgetSubscription(null, owner)
+                if (prefs.sessionId != owner) return@launch
+                XVpnService.forgetProfile(ServiceLocator.appContext)
+                selectedId = null
+            }
+            val fresh = if (noSubscription) null else try {
+                subRepo.fetchServers(
+                    forceRefresh = forceServers || notify, list = listed.orEmpty(), owner = owner,
+                    knownStatus = sub, statusChecked = !guest,
+                )
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -244,11 +315,11 @@ class HomeViewModel : ViewModel() {
             // подписки. Иначе после смены аккаунта или подписки на экране
             // оставались чужие серверы, и VPN подключался по ним.
             val servers = fresh?.first ?: _state.value.servers
-                .takeIf { _state.value.serversSubId == selectedId }
+                .takeIf { !noSubscription && _state.value.serversSubId == selectedId }
                 .orEmpty()
-            val userInfo = fresh?.second ?: _state.value.subUserInfo
+            val userInfo = fresh?.second ?: _state.value.subUserInfo.takeIf { !noSubscription && _state.value.serversSubId == selectedId }
             coroutineContext.ensureActive()
-            if (prefs.selectedSubscriptionFlow.first() != selectedId) return@launch
+            if (prefs.sessionId != owner || prefs.selectedSubscriptionFlow.first() != selectedId) return@launch
             // если данные в итоге есть — сетевую ошибку не показываем
             if (notify) {
                 _notice.value = when {
@@ -279,8 +350,8 @@ class HomeViewModel : ViewModel() {
 
             // остальные подписки догружаем фоном, чтобы переключение было
             // мгновенным и работало без сети
-            if (subs.size > 1) {
-                launch { subRepo.prefetchAllSubscriptions() }
+            if (listed != null && listed.size > 1) {
+                launch { subRepo.prefetchOtherSubscriptions(listed, selectedId, owner, force = notify) }
             }
         }
     }
@@ -291,7 +362,9 @@ class HomeViewModel : ViewModel() {
         // Пока VPN поднят, подписку не меняем — экран это и не даёт сделать,
         // а здесь страховка от второго пути сюда.
         if (VpnStateStore.state.value.let { it == VpnState.CONNECTED || it == VpnState.CONNECTING }) return
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        switchJob?.cancel()
+        switchJob = viewModelScope.launch {
             // Сохранённый профиль — сервер прежней подписки. Оставь его, и
             // автоподключение или «постоянный VPN» подняли бы туннель по ней.
             val wasOn = VpnStateStore.state.value.let {
@@ -302,6 +375,8 @@ class HomeViewModel : ViewModel() {
             subRepo.selectSubscription(id)
             // серверы этой подписки уже могут лежать в кэше — показываем сразу
             val cached = subRepo.cachedServersFor(id)
+            coroutineContext.ensureActive()
+            if (prefs.selectedSubscriptionFlow.first() != id) return@launch
             val cachedServers = cached?.first ?: emptyList()
             val selected = resolveSelected(id, cachedServers)
             resetPingIfChanged(id, cachedServers)
@@ -312,7 +387,7 @@ class HomeViewModel : ViewModel() {
                 subUserInfo = cached?.second,
                 selectedServer = selected,
             )
-            refresh(forceServers = true)
+            refresh()
         }
     }
 
@@ -386,30 +461,63 @@ class HomeViewModel : ViewModel() {
     // перезагрузка тех же узлов не должна прерывать замер.
     private fun resetPingIfChanged(id: Long?, servers: List<ProxyProfile>) {
         val old = _state.value
-        if (old.serversSubId == id && old.servers.map { it.key }.toSet() == servers.map { it.key }.toSet()) return
+        if (old.serversSubId == id && old.servers.toSet() == servers.toSet()) return
         pingJob?.cancel()
         _state.update { it.copy(pings = emptyMap(), pingProgress = null) }
     }
 
+    private var automatic = false
+    private var pingNetwork: android.net.Network? = null
+
     private fun autoPing(servers: List<ProxyProfile>) {
-        val known = _state.value.pings
-        if (servers.any { it.key !in known }) pingAll()
+        val state = _state.value
+        val sameNetwork = pingNetwork == ServerPing.physicalNetwork(ServiceLocator.appContext)
+        startPing(automaticTargets(servers, state.selectedServer, if (sameNetwork) state.pings else emptyMap()), true)
     }
 
-    fun pingAll() {
+    fun pingAll() = startPing(_state.value.servers, false)
+
+    fun pingOne(key: String) {
+        val target = _state.value.servers.firstOrNull { it.key == key } ?: return
+        startPing(listOf(target), false)
+    }
+
+    fun cancelPing() {
+        pingJob?.cancel()
+        _state.update { it.copy(pingProgress = null) }
+    }
+
+    private fun startPing(targets: List<ProxyProfile>, auto: Boolean) {
+        if (targets.isEmpty()) return
+        if (pingJob?.isActive == true) {
+            if (auto || !automatic) return
+            pingJob?.cancel()
+        }
+        automatic = auto
+        val context = ServiceLocator.appContext
+        val network = ServerPing.physicalNetwork(context)
         val state = _state.value
-        if (state.pingProgress != null || state.servers.isEmpty()) return
+        if (network != pingNetwork) _state.update { it.copy(pings = emptyMap()) }
+        pingNetwork = network
         pingJob = viewModelScope.launch {
             try {
+                val method = prefs.pingMethodFlow.first()
                 val results = runPingBatch(
-                    servers = state.servers,
-                    measure = { ServerPing.measure(ServiceLocator.appContext, it) },
+                    parallelism = if (method.http) 2 else 4,
+                    servers = targets,
+                    measure = {
+                        if (ServerPing.physicalNetwork(context) == network) ServerPing.measure(context, it, method)
+                        else -1L
+                    },
                     onProgress = { progress -> _state.update { it.copy(pingProgress = progress) } },
                 )
                 // До последнего ответа сохраняем прежний порядок при сортировке по пингу.
-                _state.update { it.copy(pings = results, pingProgress = null) }
+                if (network != ServerPing.physicalNetwork(context) || method != prefs.pingMethodFlow.first()) return@launch
+                coroutineContext.ensureActive()
+                val merged = _state.value.pings + results
+                _state.update { it.copy(pings = merged, pingProgress = null) }
                 try {
-                    prefs.savePings(results)
+                    prefs.savePings(merged, method, state.servers, network?.networkHandle)
                 } catch (_: java.io.IOException) {
                     // Если запись на диск не удалась, оставляем свежие замеры на экране.
                 }

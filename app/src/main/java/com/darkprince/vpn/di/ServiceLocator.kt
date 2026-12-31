@@ -1,5 +1,6 @@
 package com.darkprince.vpn.di
 
+import android.app.Application
 import android.content.Context
 import com.darkprince.vpn.data.api.ApiClient
 import com.darkprince.vpn.data.prefs.AppPrefs
@@ -17,7 +18,7 @@ object ServiceLocator {
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
 
-    lateinit var appContext: Context
+    lateinit var appContext: Application
         private set
     lateinit var prefs: AppPrefs
         private set
@@ -48,8 +49,8 @@ object ServiceLocator {
 
     fun init(context: Context) {
         if (this::prefs.isInitialized) return
-        appContext = context.applicationContext
-        prefs = AppPrefs(context.applicationContext)
+        appContext = context.applicationContext as Application
+        prefs = AppPrefs(appContext)
         prefs.warmUp()
         apiClient = ApiClient(prefs)
         authRepository = AuthRepository(apiClient, prefs)

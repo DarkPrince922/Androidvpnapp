@@ -45,10 +45,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.shape.CircleShape
 import com.darkprince.vpn.ui.theme.AquaIcon
 import com.darkprince.vpn.ui.theme.AquaIconView
-import androidx.compose.material3.Button
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -56,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -69,11 +68,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkprince.vpn.data.repo.PeriodPrice
+import com.darkprince.vpn.ui.vm.currentPeriod
 import com.darkprince.vpn.data.repo.TariffOffer
-import com.darkprince.vpn.ui.theme.BrandColors
-import com.darkprince.vpn.ui.theme.GroupCard
-import com.darkprince.vpn.ui.theme.SectionHeader
-import com.darkprince.vpn.ui.vm.PlansViewModel
+import com.darkprince.vpn.ui.theme.PulseStatus
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextDecoration
+import com.darkprince.vpn.ui.theme.PulseAction
+import com.darkprince.vpn.ui.theme.PulseTitle
+import com.darkprince.vpn.ui.theme.PulseGroup
+import com.darkprince.vpn.ui.theme.PulseSection
+import com.darkprince.vpn.ui.vm.PlansPresenter
 import com.darkprince.vpn.ui.vm.OwnedSubscription
 import com.darkprince.vpn.ui.vm.SwitchState
 import com.darkprince.vpn.data.repo.AutopayInfo
@@ -92,7 +101,7 @@ import com.darkprince.vpn.data.repo.AutopayInfo
  */
 @Composable
 fun PlansScreen(
-    viewModel: PlansViewModel,
+    viewModel: PlansPresenter,
     onOpenDevices: (Long) -> Unit,
     onNeedTopUp: () -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -104,7 +113,7 @@ fun PlansScreen(
     // Кабинет лежит — купить, продлить и докупить всё равно не выйдет.
     // Кнопки гасим заранее, а не даём нажать и получить ошибку.
     val down = serviceDown()
-    val busy = state.purchasing || down
+    val busy = state.purchasing || state.loading || down
 
     // Денег не хватило — сразу на пополнение: недостающая сумма там уже
     // стоит, а выбранная подписка оплатится после зачисления.
@@ -147,10 +156,16 @@ fun PlansScreen(
     // подключение, иначе первая; нажатие на раскрытую сворачивает всё.
     var expandedId by rememberSaveable { mutableStateOf<Long?>(null) }
     var offersOpen by rememberSaveable { mutableStateOf(false) }
+    val offers = state.offers
     val openId = when (expandedId) {
         null -> state.workingSubscriptionId ?: state.cards.firstOrNull()?.id
         -1L -> null
         else -> expandedId
+    }
+
+    androidx.compose.runtime.DisposableEffect(viewModel, openId) {
+        viewModel.expandedCard(openId)
+        onDispose { viewModel.expandedCard(null) }
     }
 
     LazyColumn(
@@ -160,18 +175,10 @@ fun PlansScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Column(Modifier.padding(start = 4.dp, top = 12.dp)) {
-                Text("Тарифы", style = MaterialTheme.typography.displaySmall)
-                Text(
-                    "Продление, устройства и автоплатёж",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
+            PulseTitle("Тарифы")
             ServiceDownBanner(modifier = Modifier.padding(top = 10.dp))
             PromoStrip(
-                discountPercent = state.discount?.discountPercent,
+                discountPercent = state.discount?.takeIf { it.isActive }?.discountPercent,
                 discountUntil = state.discount?.expiresAt,
                 offersWaiting = state.offersWaiting,
                 onClick = onOpenPromo,
@@ -191,13 +198,13 @@ fun PlansScreen(
 
         if (state.trialAvailable) {
             item {
-                GroupCard {
+                PulseGroup {
                     Column(
-                        modifier = Modifier.padding(18.dp),
+                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text("Пробный период", style = MaterialTheme.typography.titleLarge)
-                        PrimaryAction(
+                        PulseAction(
                             text = "Попробовать бесплатно",
                             enabled = !busy,
                             onClick = { viewModel.activateTrial() },
@@ -208,7 +215,7 @@ fun PlansScreen(
         }
 
         if (state.cards.isNotEmpty()) {
-            item { SectionTitle("Ваши подписки") }
+            item { SectionTitle(if (state.cards.size == 1) "Ваша подписка" else "Ваши подписки") }
             // Ключи с приставкой: ниже вторым списком идут тарифы, и их
             // нумерация своя. Голый номер подписки рано или поздно совпал бы
             // с номером тарифа, а LazyColumn требует ключи, уникальные по
@@ -223,6 +230,8 @@ fun PlansScreen(
                     // при одной подписке выбирать нечего — строку не показываем
                     showWorkingRow = state.cards.size > 1,
                     switchLocked = vpnOn,
+                    connected = vpnState == VpnState.CONNECTED,
+                    retryRenewal = viewModel::refresh,
                     onMakeWorking = { viewModel.makeWorking(card.id) },
                     onRenew = { period -> viewModel.renew(card.id, period) },
                     onBuyDevices = { count -> viewModel.buyDevices(card.id, count) },
@@ -242,31 +251,31 @@ fun PlansScreen(
             }
         }
 
-        if (state.offers.isNotEmpty()) {
+        if (offers.isNotEmpty()) {
             if (state.cards.isEmpty()) {
                 item { SectionTitle("Выберите тариф") }
-                items(state.offers, key = { "offer-${it.id}" }) { tariff ->
+                items(offers, key = { "offer-${it.id}" }) { tariff ->
                     OfferCard(
                         tariff = tariff,
-                        purchasing = busy,
+                        purchasing = busy || !state.discountConfirmed,
                         onBuy = { period -> viewModel.purchase(tariff, period) },
                     )
                 }
             } else {
                 item {
-                    val cheapest = state.offers.flatMap { it.periods }.minOfOrNull { it.priceKopeks }
+                    val cheapest = offers.flatMap { it.periods }.minOfOrNull { it.priceKopeks }
                     BuyMoreRow(
-                        count = state.offers.size,
+                        count = offers.size,
                         cheapest = cheapest,
                         open = offersOpen,
                         onToggle = { offersOpen = !offersOpen },
                     )
                 }
                 if (offersOpen) {
-                    items(state.offers, key = { "offer-${it.id}" }) { tariff ->
+                    items(offers, key = { "offer-${it.id}" }) { tariff ->
                         OfferCard(
                             tariff = tariff,
-                            purchasing = busy,
+                            purchasing = busy || !state.discountConfirmed,
                             onBuy = { period -> viewModel.purchase(tariff, period) },
                         )
                     }
@@ -276,7 +285,14 @@ fun PlansScreen(
 
         // при лежащем кабинете ошибка запроса — та же новость, что в полосе сверху
         state.error?.takeIf { !down }?.let { error ->
-            item { Text(error, color = MaterialTheme.colorScheme.error) }
+            item {
+                Column {
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                    if (!state.discountConfirmed && !state.loading) {
+                        TextButton(onClick = viewModel::refresh) { Text("Обновить тарифы") }
+                    }
+                }
+            }
         }
         state.info?.let { info ->
             item { Text(info, color = MaterialTheme.colorScheme.primary) }
@@ -287,7 +303,7 @@ fun PlansScreen(
 
 @Composable
 private fun SectionTitle(text: String) {
-    SectionHeader(text, Modifier.padding(top = 6.dp))
+    PulseSection(text, Modifier.padding(top = 6.dp))
 }
 
 /**
@@ -307,6 +323,8 @@ private fun MySubscriptionCard(
     working: Boolean,
     showWorkingRow: Boolean,
     switchLocked: Boolean,
+    connected: Boolean,
+    retryRenewal: () -> Unit,
     onMakeWorking: () -> Unit,
     onRenew: (PeriodPrice) -> Unit,
     onBuyDevices: (Int) -> Unit,
@@ -323,8 +341,8 @@ private fun MySubscriptionCard(
     onCancelRecurrent: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
-    var selectedPeriod by remember(card.id) { mutableStateOf<PeriodPrice?>(null) }
-    val period = selectedPeriod ?: card.periods.firstOrNull { it.highlighted } ?: card.periods.firstOrNull()
+    var selectedDays by rememberSaveable(card.id) { mutableStateOf<Int?>(null) }
+    val period = card.periods.currentPeriod(selectedDays)
     // Подписка без тарифа: продлить её нельзя, докупки ей не продаются —
     // только переход на тариф. Кнопки, которые кончились бы отказом, не рисуем.
     val legacy = card.sub.requiresTariffSelection
@@ -381,7 +399,7 @@ private fun MySubscriptionCard(
     val hasDevices = card.devices != null && !legacy
     val hasTraffic = !legacy && !card.unlimitedTraffic && card.trafficPackages.isNotEmpty()
 
-    GroupCard(Modifier.animateContentSize()) {
+    PulseGroup(Modifier.animateContentSize()) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -394,31 +412,21 @@ private fun MySubscriptionCard(
                         .clickable(onClick = onToggle),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier.size(38.dp).clip(RoundedCornerShape(13.dp)).background(ink(0.08f)),
-                        contentAlignment = Alignment.Center,
-                    ) { AquaIconView(AquaIcon.Shield, ink(0.85f), size = 20.dp, stroke = 1.5f) }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            card.title,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.3).sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        // что в подписке и до какого числа — видно и в свёрнутом виде
-                        Text(
-                            card.sub.endDate?.let { "до ${cabinetDate(it)}" } ?: cardSummary(card),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(card.title, fontSize = 21.sp, lineHeight = 25.sp,
+                            fontWeight = FontWeight.SemiBold, letterSpacing = (-.65).sp)
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TermBadge(card)
+                            card.sub.endDate?.let {
+                                Text("До ${cabinetDate(it)}", modifier = Modifier.padding(vertical = 3.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    TermBadge(card)
                     if (!expanded) {
                         Spacer(Modifier.width(8.dp))
                         AquaIconView(
@@ -433,7 +441,7 @@ private fun MySubscriptionCard(
                             Box(
                                 modifier = Modifier
                                     .padding(start = 4.dp)
-                                    .size(36.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .clickable(onClickLabel = "Другие действия") { menuOpen = true },
                                 contentAlignment = Alignment.Center,
@@ -479,14 +487,14 @@ private fun MySubscriptionCard(
                     Text(
                         "Временный доступ до ${cabinetDate(until)}. Продлите подписку, чтобы VPN не отключился.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = BrandColors.Warning,
+                        color = PulseStatus.Warning,
                     )
                 }
                 if (legacy) {
                     Text(
                         "Подписка оформлена до появления тарифов. Продлить её можно, перейдя на тариф ниже.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = BrandColors.Warning,
+                        color = PulseStatus.Warning,
                     )
                 }
                 // Суточный тариф: на паузе деньги не списываются, но и VPN по нему
@@ -497,7 +505,7 @@ private fun MySubscriptionCard(
                         if (paused) "На паузе: списаний нет, VPN по этой подписке не работает"
                         else "Оплата списывается раз в сутки. Не нужен VPN — поставьте на паузу",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (paused) BrandColors.Warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (paused) PulseStatus.Warning else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     SmallAction(
                         if (paused) "Возобновить" else "Поставить на паузу",
@@ -508,9 +516,9 @@ private fun MySubscriptionCard(
                 if (showWorkingRow) {
                     if (working) {
                         Text(
-                            "● Подключение идёт по этой подписке",
+                            if (connected) "● Подключение идёт по этой подписке" else "Выбрана для подключения",
                             style = MaterialTheme.typography.labelMedium,
-                            color = BrandColors.Success,
+                            color = if (connected) PulseStatus.Success else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else if (card.sub.isActive) {
                         // Не молча при открытии карточки: переключение гасит
@@ -530,15 +538,19 @@ private fun MySubscriptionCard(
             }
 
             if (expanded) {
+            if (card.periods.isEmpty() && !legacy && !card.loading && card.sub.isDaily != true) {
+                Text("Цена продления недоступна", style = MaterialTheme.typography.bodyMedium)
+                SmallAction("Обновить тарифы", enabled = !purchasing, onClick = retryRenewal)
+            }
             if (card.periods.isNotEmpty() && !legacy) {
                 PeriodRows(
                     periods = card.periods,
                     selected = period,
-                    onSelect = { selectedPeriod = it },
+                    onSelect = { selectedDays = it.days },
                 )
-                PrimaryAction(
-                    text = if (period != null) "Продлить за ${formatKopeks(period.priceKopeks)}" else "Продлить",
-                    enabled = !purchasing && period != null,
+                PulseAction(
+                    text = if (period != null) "Продлить за ${formatKopeks(period.priceKopeks)}" else "Выберите срок",
+                    enabled = !purchasing && !card.loading && period != null,
                     onClick = { period?.let(onRenew) },
                 )
             }
@@ -687,7 +699,7 @@ private fun AutopayBlock(
                                 recurrent.nextChargeAt?.let { "следующее списание ${cabinetDate(it)}" },
                             ).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
-                            color = BrandColors.Success,
+                            color = PulseStatus.Success,
                         )
                         SmallAction("Отключить", enabled = !busy, onClick = onCancelRecurrent)
                     }
@@ -695,7 +707,7 @@ private fun AutopayBlock(
                         Text(
                             "Ждёт подтверждения в банке",
                             style = MaterialTheme.typography.bodySmall,
-                            color = BrandColors.Warning,
+                            color = PulseStatus.Warning,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             recurrent.redirectUrl?.let { url ->
@@ -751,25 +763,32 @@ private fun PromoStrip(
     offersWaiting: Int,
     onClick: () -> Unit,
 ) {
-    val text = when {
-        offersWaiting > 0 -> "🎁 Для вас есть предложение — заберите скидку"
-        discountPercent != null -> "Действует скидка $discountPercent%" +
-            (discountUntil?.let { " до ${cabinetDate(it)}" } ?: "") + " — уже в ценах"
-        else -> return
+    val waiting = offersWaiting > 0
+    if (!waiting && (discountPercent ?: 0) <= 0) return
+    val accent = MaterialTheme.colorScheme.primary
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp)
+        .clip(RoundedCornerShape(16.dp)).background(accent.copy(alpha = .10f))
+        .clickable(role = Role.Button, onClick = onClick)
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if ((discountPercent ?: 0) <= 0) AquaIconView(AquaIcon.Star, accent, size = 25.dp)
+        else Text("−$discountPercent%", fontSize = 24.sp, letterSpacing = (-.9).sp,
+            fontWeight = FontWeight.SemiBold, color = accent)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(if ((discountPercent ?: 0) > 0) "Скидка учтена" else "Новое предложение",
+                style = MaterialTheme.typography.titleSmall)
+            val note = when {
+                waiting && (discountPercent ?: 0) > 0 -> "Есть ещё предложение"
+                waiting -> "Посмотреть условия"
+                else -> discountUntil?.let { "До ${cabinetDate(it)}" }
+            }
+            note?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        AquaIconView(AquaIcon.Chevron, accent, size = 18.dp)
     }
-    val accent = MaterialTheme.colorScheme.secondary
-    Text(
-        text,
-        style = MaterialTheme.typography.labelLarge,
-        color = accent,
-        modifier = Modifier
-            .padding(top = 10.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(accent.copy(alpha = 0.12f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-    )
 }
 
 /**
@@ -830,7 +849,7 @@ private fun SwitchTariffDialog(
                                 "На балансе ${formatKopeks(preview.balanceKopeks)}, не хватает " +
                                     "${formatKopeks(preview.missingAmountKopeks)}. Пополните — и тариф сменится сам.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = BrandColors.Warning,
+                                color = PulseStatus.Warning,
                             )
                         }
                     }
@@ -857,24 +876,28 @@ private fun SwitchTariffDialog(
 private fun TermBadge(card: OwnedSubscription) {
     val days = card.daysLeft
     val (text, color) = when {
-        card.sub.graceUntil != null -> "Временный доступ" to BrandColors.Warning
-        card.sub.isDailyPaused -> "На паузе" to BrandColors.Warning
-        !card.sub.isActive -> (card.sub.status ?: "Не активна") to BrandColors.Danger
-        days == null -> "Активна" to BrandColors.Success
-        days < 0 -> "Истекла" to BrandColors.Danger
-        days == 0 -> "Последний день" to BrandColors.Warning
-        days <= 7 -> "$days дн." to BrandColors.Warning
-        else -> "$days дн." to BrandColors.Success
+        card.sub.graceUntil != null -> "Временный доступ" to PulseStatus.Warning
+        card.sub.isDailyPaused -> "На паузе" to PulseStatus.Warning
+        !card.sub.isActive -> when (card.sub.status?.lowercase()) {
+            "expired" -> "Истекла"
+            "disabled", "inactive" -> "Отключена"
+            "limited" -> "Лимит исчерпан"
+            else -> card.sub.status ?: "Не активна"
+        } to PulseStatus.Danger
+        days == null -> "Активна" to PulseStatus.Success
+        days < 0 -> "Истекла" to PulseStatus.Danger
+        days == 0 -> "Последний день" to PulseStatus.Warning
+        days <= 7 -> "$days дн." to PulseStatus.Warning
+        else -> "$days дн." to PulseStatus.Success
     }
     Text(
         text,
         style = MaterialTheme.typography.labelMedium,
         color = color,
-        maxLines = 1,
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(color.copy(alpha = 0.14f))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .clip(RoundedCornerShape(7.dp))
+            .background(color.copy(alpha = 0.12f))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
     )
 }
 
@@ -932,7 +955,7 @@ private fun ExpandRow(
             Text(
                 it,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (warn) BrandColors.Danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (warn) PulseStatus.Danger else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.width(6.dp))
         }
@@ -958,7 +981,7 @@ private fun DevicesBlock(
     onOpenDevices: () -> Unit,
 ) {
     val devices = card.devices ?: return
-    var count by remember(card.id) { mutableStateOf(1) }
+    var count by remember(card.id) { mutableIntStateOf(1) }
     val limit = card.deviceLimit
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1044,19 +1067,6 @@ private fun StepperButton(text: String, enabled: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** Главная кнопка карточки: залитая, крупная. */
-@Composable
-private fun PrimaryAction(text: String, enabled: Boolean, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.fillMaxWidth().height(54.dp),
-        shape = RoundedCornerShape(27.dp),
-    ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
-    }
-}
-
 /** Второстепенная кнопка: рамка акцентного цвета, текст в одну строку. */
 @Composable
 private fun SecondaryAction(
@@ -1068,12 +1078,12 @@ private fun SecondaryAction(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(48.dp),
+        modifier = modifier.heightIn(min = 48.dp),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
         contentPadding = PaddingValues(horizontal = 12.dp),
     ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
     }
 }
 
@@ -1101,12 +1111,12 @@ private fun OfferCard(
     purchasing: Boolean,
     onBuy: (PeriodPrice) -> Unit,
 ) {
-    var selectedPeriod by remember(tariff.id) { mutableStateOf<PeriodPrice?>(null) }
-    val period = selectedPeriod ?: tariff.periods.firstOrNull { it.highlighted } ?: tariff.periods.firstOrNull()
+    var selectedDays by rememberSaveable(tariff.id) { mutableStateOf<Int?>(null) }
+    val period = tariff.periods.currentPeriod(selectedDays)
 
-    GroupCard {
+    PulseGroup {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1126,17 +1136,31 @@ private fun OfferCard(
                 )
             }
             // единственный срок выбирать не из чего — он виден в кнопке
+            if (tariff.periods.size == 1 && period != null && !period.daily) {
+                Text("Срок подписки · ${daysLabel(period.days)}", style = MaterialTheme.typography.bodyMedium)
+            }
             if (tariff.periods.size > 1) {
                 PeriodRows(
                     periods = tariff.periods,
                     selected = period,
-                    onSelect = { selectedPeriod = it },
+                    onSelect = { selectedDays = it.days },
                 )
             }
-            PrimaryAction(
+            period?.regularPriceKopeks?.takeIf { period.daily || tariff.periods.size == 1 }?.let { regular ->
+                Text(
+                    text = if (period.daily) "Со второго дня — ${formatKopeks(regular)} в день"
+                        else "Цена без персональной скидки — ${formatKopeks(regular)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            PulseAction(
                 text = when {
-                    period == null -> "Купить"
+                    period == null -> "Выберите срок"
+                    period.daily && period.regularPriceKopeks != null ->
+                        "Первый день за ${formatKopeks(period.priceKopeks)}"
                     period.daily -> "Подключить · ${formatKopeks(period.priceKopeks)} в день"
+                    tariff.periods.size == 1 -> "${daysLabel(period.days)} за ${formatKopeks(period.priceKopeks)}"
                     else -> "Купить за ${formatKopeks(period.priceKopeks)}"
                 },
                 enabled = !purchasing && period != null,
@@ -1153,31 +1177,6 @@ private fun offerSummary(tariff: TariffOffer): String {
     }
     tariff.deviceLimit?.let { parts += "$it устройств" }
     return parts.joinToString(" · ")
-}
-
-/**
- * Сроки с ценой прямо на плитке.
- *
- * Без цены выбор был вслепую: чтобы сравнить, сколько стоят тридцать дней и
- * девяносто, приходилось тыкать в каждый и смотреть на кнопку внизу.
- */
-@Composable
-private fun PeriodGrid(
-    periods: List<PeriodPrice>,
-    selected: PeriodPrice?,
-    onSelect: (PeriodPrice) -> Unit,
-) {
-    TileGrid(items = periods, key = { it.days }) { period, modifier ->
-        OptionTile(
-            title = if (period.daily) "Посуточно" else daysLabel(period.days),
-            subtitle = if (period.daily) "${formatKopeks(period.priceKopeks)} в день"
-                else formatKopeks(period.priceKopeks),
-            selected = selected?.days == period.days,
-            onClick = { onSelect(period) },
-            modifier = modifier,
-            badge = if (period.highlighted) "Выгодно" else null,
-        )
-    }
 }
 
 private fun daysLabel(days: Int): String {
@@ -1241,7 +1240,7 @@ private fun OptionTile(
             Text(
                 "★ $it",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (selected) content else BrandColors.Warning,
+                color = if (selected) content else PulseStatus.Warning,
                 maxLines = 1,
             )
         }
@@ -1262,10 +1261,10 @@ private fun BestValueBadge() {
     Text(
         "★ Выгодно",
         style = MaterialTheme.typography.labelMedium,
-        color = BrandColors.Warning,
+        color = PulseStatus.Warning,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(BrandColors.Warning.copy(alpha = 0.14f))
+            .background(PulseStatus.Warning.copy(alpha = 0.14f))
             .padding(horizontal = 10.dp, vertical = 4.dp),
     )
 }
@@ -1287,7 +1286,7 @@ private fun tariffsWord(n: Int): String {
 @Composable
 private fun BuyMoreRow(count: Int, cheapest: Long?, open: Boolean, onToggle: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    GroupCard {
+    PulseGroup {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1331,50 +1330,53 @@ private fun PeriodRows(
     onSelect: (PeriodPrice) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .border(1.dp, ink(0.08f), shape),
-    ) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(Modifier.fillMaxWidth().selectableGroup().clip(shape).border(1.dp, ink(.1f), shape)) {
         periods.forEachIndexed { index, period ->
-            val isSelected = selected?.days == period.days
-            if (index > 0) androidx.compose.material3.HorizontalDivider(color = ink(0.06f))
+            val active = selected?.days == period.days
+            if (index > 0) androidx.compose.material3.HorizontalDivider(color = ink(.09f))
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (isSelected) scheme.primary.copy(alpha = 0.10f) else Color.Transparent)
-                    .clickable { onSelect(period) }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                    .background(if (active) scheme.primary.copy(alpha = .1f) else Color.Transparent)
+                    .selectable(active, role = Role.RadioButton, onClick = { onSelect(period) })
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .border(2.dp, if (isSelected) scheme.primary else ink(0.3f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isSelected) Box(Modifier.size(10.dp).clip(CircleShape).background(scheme.primary))
+                Box(Modifier.size(20.dp).clip(CircleShape)
+                    .background(if (active) scheme.primary else Color.Transparent)
+                    .border(1.5.dp, if (active) scheme.primary else ink(.36f), CircleShape),
+                    contentAlignment = Alignment.Center) {
+                    if (active) AquaIconView(AquaIcon.Check, scheme.onPrimary, size = 15.dp, stroke = 2.4f)
                 }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    if (period.daily) "Посуточно" else daysLabel(period.days),
-                    fontSize = 14.5.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-                if (period.highlighted) {
-                    Spacer(Modifier.width(8.dp))
-                    Text("Выгодно", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = scheme.primary, maxLines = 1)
+                Spacer(Modifier.width(11.dp))
+                BoxWithConstraints(Modifier.weight(1f)) {
+                    val price = formatKopeks(period.priceKopeks)
+                    val stacked = maxWidth < ((95 + price.length * 9) * LocalDensity.current.fontScale).dp
+                    val label: @Composable (Modifier) -> Unit = { modifier ->
+                        Column(modifier) {
+                            Text(if (period.daily) "Посуточно" else daysLabel(period.days),
+                                fontSize = 15.sp, lineHeight = 20.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
+                            if (period.highlighted) Text("Выгодно", style = MaterialTheme.typography.labelSmall,
+                                color = scheme.primary)
+                        }
+                    }
+                    val cost: @Composable () -> Unit = {
+                        Column(horizontalAlignment = if (stacked) Alignment.Start else Alignment.End) {
+                            period.regularPriceKopeks?.takeIf { it > period.priceKopeks }?.let {
+                                Text(formatKopeks(it), textDecoration = TextDecoration.LineThrough,
+                                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                            }
+                            Text(price, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                                color = if (active) scheme.primary else scheme.onSurface)
+                        }
+                    }
+                    if (stacked) Column { label(Modifier); cost() }
+                    else Row(verticalAlignment = Alignment.CenterVertically) {
+                        label(Modifier.weight(1f))
+                        cost()
+                    }
                 }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    if (period.daily) "${formatKopeks(period.priceKopeks)} в день" else formatKopeks(period.priceKopeks),
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
             }
         }
     }

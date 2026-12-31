@@ -1,5 +1,6 @@
 package com.darkprince.vpn.data.repo
 
+import androidx.core.net.toUri
 import com.darkprince.vpn.core.model.ProxyProfile
 import com.darkprince.vpn.core.parser.LinkParser
 import com.darkprince.vpn.data.api.ApiClient
@@ -36,6 +37,9 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.Request
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** Тариф, извлечённый из purchase-options (форма ответа может отличаться между версиями бота). */
 data class TariffOffer(
@@ -59,6 +63,7 @@ data class PeriodPrice(
     val daily: Boolean = false,
     /** Самый выгодный срок тарифа — по отметке админа. */
     val highlighted: Boolean = false,
+    val regularPriceKopeks: Long? = null,
 )
 
 private fun JsonObject.flag(key: String): Boolean =
@@ -77,6 +82,9 @@ class SubscriptionRepository(
     private val prefs: AppPrefs,
 ) {
     private val api get() = client.api
+    private data class FetchKey(val owner: String?, val guest: String?, val id: Long?, val url: String)
+    private val downloads = SharedRequest<FetchKey, Pair<List<ProxyProfile>, SubscriptionUserInfo?>>()
+    private val lists = SharedRequest<String?, List<SubscriptionListItem>>()
 
     /** Есть аккаунт кабинета. Гость без аккаунта живёт только по чужой ссылке. */
     private val isLoggedIn: Boolean get() = prefs.cachedRefreshToken != null
@@ -94,7 +102,12 @@ class SubscriptionRepository(
     suspend fun subscriptions(): List<SubscriptionListItem>? {
         if (!isLoggedIn) return emptyList()
         return try {
-            api.subscriptions().subscriptions
+            val owner = prefs.sessionId
+            lists.run(owner) { api.subscriptions().subscriptions }.also {
+                if (owner != prefs.sessionId) throw CancellationException("Сессия сменилась")
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -109,7 +122,7 @@ class SubscriptionRepository(
         if (text.isBlank()) return null
         val url = when {
             text.startsWith("darkprincevpn://", true) -> {
-                android.net.Uri.parse(text).getQueryParameter("url")
+                text.toUri().getQueryParameter("url")
                     ?: text.substringAfter("://sub/", "").takeIf { it.isNotBlank() }
             }
             text.startsWith("http://", true) || text.startsWith("https://", true) -> text
@@ -138,8 +151,9 @@ class SubscriptionRepository(
     }
 
     suspend fun exitGuestMode() {
+        val owner = prefs.sessionId
         prefs.setGuestSubUrl(null)
-        prefs.setServersRawFor(null, null)
+        prefs.forgetSubscription(null, owner)
     }
 
     /**
@@ -155,11 +169,18 @@ class SubscriptionRepository(
      * Догружает серверы для всех подписок, чтобы переключение было мгновенным
      * и работало без сети. Ошибки по отдельной подписке не прерывают остальные.
      */
-    suspend fun prefetchAllSubscriptions() = withContext(Dispatchers.IO) {
-        for (sub in subscriptions().orEmpty()) {
+    suspend fun prefetchOtherSubscriptions(
+        list: List<SubscriptionListItem>, selectedId: Long?, owner: String?, force: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        for (sub in otherSubscriptions(list, selectedId)) {
+            currentCoroutineContext().ensureActive()
+            if (owner != prefs.sessionId || !isLoggedIn) break
             val url = sub.subscriptionUrl ?: continue
             try {
-                downloadSubscription(sub.id, url)
+                if (!force && prefs.snapshotIsFresh(sub.id, url)) continue
+                downloadSubscription(sub.id, url, owner)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }
@@ -173,20 +194,26 @@ class SubscriptionRepository(
      * нет своей подписки, он продолжает пользоваться той, которой с ним
      * поделились, и не остаётся без VPN во время оплаты.
      */
-    suspend fun resolveSubscriptionUrl(): String? {
+    suspend fun resolveSubscriptionUrl(
+        list: List<SubscriptionListItem>? = null,
+        selectedId: Long? = null,
+        knownStatus: SubscriptionStatusResponse? = null,
+        statusChecked: Boolean = false,
+    ): String? {
         // гость без аккаунта: кабинета нет, работаем только по чужой ссылке
         if (!isLoggedIn) return prefs.cachedGuestSubUrl
-        return ownSubscriptionUrl() ?: prefs.cachedGuestSubUrl
+        val id = if (list == null) prefs.selectedSubscriptionFlow.first() else selectedId
+        return ownSubscriptionUrl(id, list, knownStatus, statusChecked) ?: prefs.cachedGuestSubUrl
     }
 
-    private suspend fun ownSubscriptionUrl(): String? {
-        val selectedId = prefs.selectedSubscriptionFlow.first()
+    private suspend fun ownSubscriptionUrl(
+        selectedId: Long?, list: List<SubscriptionListItem>?,
+        knownStatus: SubscriptionStatusResponse?, statusChecked: Boolean,
+    ): String? {
+        val owner = prefs.sessionId
         if (selectedId != null) {
-            val fromList = subscriptions().orEmpty().firstOrNull { it.id == selectedId }?.subscriptionUrl
-            if (fromList != null) {
-                prefs.setSubUrlFor(selectedId, fromList)
-                return fromList
-            }
+            val fromList = (list ?: subscriptions().orEmpty()).firstOrNull { it.id == selectedId }?.subscriptionUrl
+            if (!fromList.isNullOrBlank()) return fromList
             prefs.subUrlFor(selectedId)?.let { return it }
         }
         val fromLink = try {
@@ -195,11 +222,12 @@ class SubscriptionRepository(
             null
         }
         val url = fromLink ?: try {
-            api.subscription().subscriptionUrl
+            if (statusChecked) knownStatus?.subscriptionUrl else api.subscription().subscriptionUrl
         } catch (_: Exception) {
             null
         } ?: prefs.subscriptionUrlFlow.first()
-        if (url != null) prefs.setSubscriptionUrl(url)
+        currentCoroutineContext().ensureActive()
+        if (url != null) prefs.setSubscriptionUrl(url, owner)
         return url
     }
 
@@ -207,15 +235,30 @@ class SubscriptionRepository(
      * Скачивает подписку Remnawave и парсит серверы (vless/vmess/trojan/ss).
      * User-Agent v2rayNG заставляет Remnawave отдать base64-список ссылок.
      */
-    suspend fun fetchServers(forceRefresh: Boolean = false): Pair<List<ProxyProfile>, SubscriptionUserInfo?> =
+    suspend fun fetchServers(
+        forceRefresh: Boolean = false,
+        list: List<SubscriptionListItem>? = null,
+        owner: String? = prefs.sessionId,
+        knownStatus: SubscriptionStatusResponse? = null,
+        statusChecked: Boolean = false,
+    ): Pair<List<ProxyProfile>, SubscriptionUserInfo?> =
         withContext(Dispatchers.IO) {
             val subId = prefs.selectedSubscriptionFlow.first()
-            if (!forceRefresh) {
-                cachedServersFor(subId)?.let { return@withContext it }
-            }
-            val url = resolveSubscriptionUrl()
+            val url = resolveSubscriptionUrl(list, subId, knownStatus, statusChecked)
                 ?: throw IllegalStateException("Нет активной подписки")
-            val result = downloadSubscription(subId, url)
+            currentCoroutineContext().ensureActive()
+            if (owner != prefs.sessionId) throw CancellationException("Сессия сменилась")
+            val selected = list?.firstOrNull { it.id == subId }
+            val freshAllowed = selected?.status == null || selected.isActive
+            if (!forceRefresh && freshAllowed && prefs.snapshotIsFresh(subId, url)) {
+                val copy = cachedServersFor(subId)
+                val expiry = copy?.second?.expireUnix ?: 0L
+                if (owner != prefs.sessionId) throw CancellationException("Сессия сменилась")
+                if (copy != null && (expiry <= 0L || expiry > System.currentTimeMillis() / 1000)) {
+                    return@withContext copy
+                }
+            }
+            val result = downloadSubscription(subId, url, owner)
             // При принудительном обновлении только новые узлы означают успех.
             // Сохранённую копию экран уже получил отдельно.
             if (result.first.isEmpty()) throw IllegalStateException("Подписка не содержит доступных серверов")
@@ -259,7 +302,7 @@ class SubscriptionRepository(
     suspend fun cachedServersFor(subId: Long?): Pair<List<ProxyProfile>, SubscriptionUserInfo?>? {
         val cached = prefs.serversRawFor(subId)
         if (cached.isNullOrBlank()) return null
-        val profiles = LinkParser.parseSubscriptionContent(cached)
+        val profiles = withContext(Dispatchers.Default) { LinkParser.parseSubscriptionContent(cached) }
         if (profiles.isEmpty()) return null
         val storedInfo = prefs.userInfoFor(subId)?.let {
             try {
@@ -273,9 +316,14 @@ class SubscriptionRepository(
 
     /** Скачивает подписку и складывает результат в кэш конкретной подписки. */
     private suspend fun downloadSubscription(
-        subId: Long?,
-        url: String,
+        subId: Long?, url: String, owner: String? = prefs.sessionId,
     ): Pair<List<ProxyProfile>, SubscriptionUserInfo?> {
+        val key = FetchKey(owner, prefs.cachedGuestSubUrl, subId, url)
+        return downloads.run(key) { fetchSnapshot(key) }
+    }
+
+    private suspend fun fetchSnapshot(key: FetchKey): Pair<List<ProxyProfile>, SubscriptionUserInfo?> {
+        val (owner, guest, subId, url) = key
         // HWID-заголовки нужны Remnawave, чтобы считать устройства и
         // применять лимит из тарифа; без x-hwid панель с включённым лимитом
         // отдаёт 404.
@@ -296,18 +344,16 @@ class SubscriptionRepository(
             val userInfo = response.header("subscription-userinfo")?.let(::parseUserInfo)
             val profiles = LinkParser.parseSubscriptionContent(body)
             if (profiles.isEmpty()) return@use profiles to null
-            prefs.setServersRawFor(subId, body)
+            currentCoroutineContext().ensureActive()
+            val info = userInfo?.let { client.json.encodeToString(SubscriptionUserInfo.serializer(), it) }
+            if (!prefs.saveSnapshot(subId, url, body, info, owner, guest)) {
+                throw CancellationException("Сессия сменилась")
+            }
             // Плитка и автоподключение поднимают VPN по сохранённому узлу. Без
             // этого после сброса ссылки или правки узла в панели они
             // подключались бы со старыми ключами, пока не откроешь приложение.
             if (subId == prefs.selectedSubscriptionFlow.first()) {
                 com.darkprince.vpn.vpn.XVpnService.refreshSavedProfile(ServiceLocator.appContext, profiles)
-            }
-            if (userInfo != null) {
-                prefs.setUserInfoFor(
-                    subId,
-                    client.json.encodeToString(SubscriptionUserInfo.serializer(), userInfo)
-                )
             }
             profiles to userInfo
         }
@@ -558,8 +604,9 @@ class SubscriptionRepository(
      * больше не годятся и скачиваются заново.
      */
     suspend fun revoke(subscriptionId: Long): String? = try {
+        val owner = prefs.sessionId
         api.revokeSubscription(subscriptionId)
-        prefs.setServersRawFor(subscriptionId, null)
+        prefs.forgetSubscription(subscriptionId, owner)
         null
     } catch (e: Exception) {
         val http = e as? retrofit2.HttpException

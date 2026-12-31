@@ -86,8 +86,8 @@ fun DevicesScreen(viewModel: DevicesViewModel) {
             )
         }
         ServiceDownBanner(
-            "Отключать и переименовывать устройства можно будет, когда сервис вернётся.",
-            Modifier.padding(top = 12.dp),
+            unavailable = "Отключать и переименовывать устройства можно будет, когда сервис вернётся.",
+            modifier = Modifier.padding(top = 12.dp),
         )
 
         // --- сколько занято: число, шкала, подписка ---

@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -21,11 +23,11 @@ object QrUtils {
 
     fun encode(text: String, size: Int = 720): Bitmap? = try {
         val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
-        Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
-            for (x in 0 until size) {
-                for (y in 0 until size) {
-                    setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
-                }
+        createBitmap(size, size).apply {
+            val row = IntArray(size)
+            for (y in 0 until size) {
+                for (x in row.indices) row[x] = if (matrix[x, y]) Color.BLACK else Color.WHITE
+                setPixels(row, 0, size, 0, y, size, 1)
             }
         }
     } catch (_: Exception) {
@@ -52,7 +54,7 @@ object QrUtils {
         return decodeBitmap(bitmap)
             // повторная попытка на увеличенной копии — помогает для мелких QR
             ?: decodeBitmap(
-                Bitmap.createScaledBitmap(bitmap, bitmap.width * 2, bitmap.height * 2, true)
+                bitmap.scale(bitmap.width * 2, bitmap.height * 2, filter = true)
             )
     }
 

@@ -1,6 +1,6 @@
 package com.darkprince.vpn.data.repo
 
-import android.content.Context
+import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
@@ -41,7 +41,7 @@ data class PendingSupportAttachment(
 class SupportRepository(
     private val apiClient: ApiClient,
     private val prefs: AppPrefs,
-    private val context: Context,
+    private val context: Application,
 ) {
     private val api get() = apiClient.api
 

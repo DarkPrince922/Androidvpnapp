@@ -14,6 +14,8 @@ import com.darkprince.vpn.data.repo.TariffOffer
 import com.darkprince.vpn.data.repo.TrafficPackage
 import com.darkprince.vpn.data.repo.userMessage
 import com.darkprince.vpn.di.ServiceLocator
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -51,9 +53,9 @@ data class OwnedSubscription(
     val id: Long get() = sub.id
     val title: String get() = sub.displayName
 
-    /** Периоды продления: свои у подписки, иначе тарифные. */
+    /** Цены покупки и продления могут различаться. */
     val periods: List<PeriodPrice>
-        get() = renewalOptions.ifEmpty { tariff?.periods.orEmpty() }
+        get() = renewalOptions
 
     val unlimitedTraffic: Boolean get() = (sub.trafficLimitGb ?: 0.0) <= 0.0
 
@@ -70,6 +72,53 @@ data class OwnedSubscription(
 
     /** Дней до окончания. Отрицательное — подписка уже истекла. */
     val daysLeft: Int? get() = sub.endDate?.let(::daysUntilDate)
+}
+
+internal fun ActiveDiscountDto.expiryMillis(): Long? = expiresAt?.let {
+    val value = it.trim().replace(' ', 'T')
+    runCatching { java.time.OffsetDateTime.parse(value).toInstant() }
+        .recoverCatching { java.time.LocalDateTime.parse(value).toInstant(java.time.ZoneOffset.UTC) }
+        .recoverCatching { java.time.LocalDate.parse(value).atStartOfDay().toInstant(java.time.ZoneOffset.UTC) }
+        .getOrNull()?.toEpochMilli()
+}
+
+// purchase-options уже учитывает группу. Как и в кабинете, округляем вниз
+// размер персональной скидки в копейках, а не итоговую цену.
+internal fun TariffOffer.purchasePrices(discount: ActiveDiscountDto?): TariffOffer {
+    if (discount?.isActive != true || discount.discountPercent <= 0 ||
+        (discount.expiryMillis() ?: Long.MAX_VALUE) <= System.currentTimeMillis()) return this
+    val percent = discount.discountPercent.coerceAtMost(100)
+    return copy(periods = periods.map { period ->
+        val price = period.regularPriceKopeks ?: period.priceKopeks
+        val saving = price / 100 * percent + (price % 100) * percent / 100
+        period.copy(priceKopeks = price - saving, regularPriceKopeks = price.takeIf { saving > 0 })
+    })
+}
+
+internal fun List<PeriodPrice>.currentPeriod(selectedDays: Int?): PeriodPrice? =
+    if (selectedDays != null) singleOrNull { it.days == selectedDays }
+    else firstOrNull { it.highlighted } ?: firstOrNull()
+
+// Повторно запрашиваем цену именно выбранного срока, без подстановки другого периода.
+internal suspend fun PendingPurchase.currentQuote(): Long? {
+    val repo = ServiceLocator.subscriptionRepository
+    return try {
+        when (kind) {
+            "renew" -> repo.renewalOptions(requireNotNull(subscriptionId)).currentPeriod(periodDays)?.priceKopeks
+            "buy" -> {
+                val discount = ServiceLocator.promoRepository.discountResult().getOrThrow()
+                repo.tariffs().singleOrNull { it.id == tariffId }?.purchasePrices(discount)
+                    ?.periods?.currentPeriod(periodDays)?.priceKopeks
+            }
+            "switch" -> repo.switchPreview(requireNotNull(subscriptionId), requireNotNull(tariffId), periodDays)
+                .getOrThrow().upgradeCostKopeks
+            else -> null
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 }
 
 data class PlansUiState(
@@ -100,6 +149,7 @@ data class PlansUiState(
     val revoked: RevokeDone? = null,
     /** Действующая персональная скидка. */
     val discount: ActiveDiscountDto? = null,
+    val discountConfirmed: Boolean = true,
     /** Сколько предложений ждут, чтобы их забрали. */
     val offersWaiting: Int = 0,
 ) {
@@ -114,7 +164,10 @@ data class PlansUiState(
      * «ваши», читались как список, в котором непонятно, что делать.
      */
     val offers: List<TariffOffer>
-        get() = tariffs.filter { it.id !in ownedTariffIds }
+        get() {
+            val owned = ownedTariffIds
+            return tariffs.filter { it.id !in owned }.map { it.purchasePrices(discount) }
+        }
 }
 
 /** Смена тарифа у подписки [subId]: на какой и во что обойдётся. */
@@ -134,17 +187,54 @@ data class RevokeDone(val subId: Long, val working: Boolean)
 
 private const val STALE_MS = 20_000L
 
-class PlansViewModel : ViewModel() {
+interface PlansPresenter {
+    val state: StateFlow<PlansUiState>
+    fun refresh()
+    fun expandedCard(id: Long?)
+    fun setAutopay(subId: Long, enabled: Boolean, daysBefore: Int? = null)
+    fun enableRecurrent(subId: Long)
+    fun onResumed()
+    fun cancelRecurrent(subId: Long)
+    fun openUrl(url: String, subId: Long? = null)
+    fun consumeOpenUrl()
+    fun startSwitch(subId: Long)
+    fun previewSwitch(target: TariffOffer)
+    fun backToSwitchList()
+    fun cancelSwitch()
+    fun confirmSwitch()
+    fun toggleDailyPause(subId: Long)
+    fun revoke(subId: Long)
+    fun deleteSubscription(subId: Long)
+    fun makeWorking(subId: Long)
+    fun purchase(tariff: TariffOffer, period: PeriodPrice)
+    fun renew(subId: Long, period: PeriodPrice)
+    fun consumeTopUp()
+    fun buyDevices(subId: Long, count: Int)
+    fun reduceDevices(subId: Long, newLimit: Int)
+    fun buyTraffic(subId: Long, gb: Int)
+    fun activateTrial()
+}
+
+class PlansViewModel : ViewModel(), PlansPresenter {
     private val repo = ServiceLocator.subscriptionRepository
 
     private val _state = MutableStateFlow(PlansUiState())
-    val state: StateFlow<PlansUiState> = _state
+    override val state: StateFlow<PlansUiState> = _state
 
     /** Последняя загрузка не удалась — по возвращении связи пробуем снова. */
     private var lastLoadFailed = false
     private var lastLoadedAt = 0L
 
+    private var refreshJob: Job? = null
+    private var expiryJob: Job? = null
+    private var detailJob: Job? = null
+    private var expanded: Long? = null
+    private val loadedDetails = mutableSetOf<Long>()
+
     init {
+        viewModelScope.launch {
+            ServiceLocator.promoRepository.priceChanges.collect { refresh() }
+        }
         refresh()
         viewModelScope.launch {
             com.darkprince.vpn.data.api.ServiceHealth.backOnline.collect {
@@ -154,15 +244,21 @@ class PlansViewModel : ViewModel() {
         // продление, автоплатёж, докупка — сразу перечитываем карточки
         viewModelScope.launch {
             com.darkprince.vpn.data.api.CabinetEvents.events.collect { event ->
-                val relevant = event.type.startsWith("subscription.") || event.type.startsWith("autopay.")
+                val relevant = event.type.startsWith("subscription.") || event.type.startsWith("autopay.") ||
+                    event.type.startsWith("promo.")
                 if (relevant && !_state.value.purchasing) refresh()
             }
         }
     }
 
-    fun refresh() {
+    override fun refresh() {
+        refreshJob?.cancel()
+        detailJob?.cancel()
+        loadedDetails.clear()
         _state.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
+        refreshJob = viewModelScope.launch {
+            val promo = ServiceLocator.promoRepository
+            val discountRequest = async { promo.discountResult() }
             val (tariffsOrNull, trial, subsOrNull) = coroutineScope {
                 val tariffsDeferred = async { runOrNull { repo.tariffs() } }
                 val trialDeferred = async {
@@ -183,10 +279,25 @@ class PlansViewModel : ViewModel() {
                 _state.update {
                     it.copy(
                         loading = false,
+                        cards = it.cards.map { card -> card.copy(renewalOptions = emptyList(), loading = false) },
+                        discountConfirmed = false,
                         error = "Нет связи с сервисом — показаны прежние данные. Обновим, как только связь вернётся.",
                     )
                 }
                 return@launch
+            }
+            val discountResult = discountRequest.await()
+            if (discountResult.isFailure) lastLoadFailed = true
+            val discount = discountResult.getOrElse { _state.value.discount }?.takeIf {
+                (it.expiryMillis() ?: Long.MAX_VALUE) > System.currentTimeMillis()
+            }
+            ensureActive()
+            expiryJob?.cancel()
+            expiryJob = discount?.expiryMillis()?.let { expiry ->
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay((expiry - System.currentTimeMillis()).coerceAtLeast(1L))
+                    refresh()
+                }
             }
             val tariffs = tariffsOrNull ?: _state.value.tariffs
             val subs = subsOrNull ?: _state.value.cards.map { it.sub }
@@ -205,25 +316,35 @@ class PlansViewModel : ViewModel() {
                 val prev = previous[sub.id]
                 OwnedSubscription(
                     sub = sub,
-                    tariff = tariffs.firstOrNull { it.id == sub.tariffId },
+                    tariff = tariffs.firstOrNull { it.id == sub.tariffId }?.purchasePrices(discount),
                     devices = prev?.devices,
-                    renewalOptions = prev?.renewalOptions.orEmpty(),
+                    renewalOptions = emptyList(),
                     trafficPackages = prev?.trafficPackages.orEmpty(),
                     autopay = prev?.autopay,
-                    loading = prev == null,
+                    loading = true,
                 )
             }
 
-            val error = if (tariffs.isEmpty() && subs.isEmpty() && !trial) {
-                "Не удалось загрузить тарифы. Обновим сами, как только появится связь."
-            } else null
+            val error = when {
+                tariffs.isEmpty() && subs.isEmpty() && !trial ->
+                    "Не удалось загрузить тарифы. Обновим сами, как только появится связь."
+                discountResult.isFailure ->
+                    "Не удалось проверить скидку. Обновите тарифы перед покупкой."
+                else -> null
+            }
 
-            launch { loadPromo() }
+            launch {
+                val offers = promo.offers()
+                ensureActive()
+                _state.update { it.copy(offersWaiting = offers.size) }
+            }
 
             _state.update {
                 it.copy(
                     cards = cards,
                     tariffs = tariffs,
+                    discount = discount,
+                    discountConfirmed = discountResult.isSuccess && tariffsOrNull != null,
                     trialAvailable = trial,
                     workingSubscriptionId = working,
                     loading = false,
@@ -231,16 +352,36 @@ class PlansViewModel : ViewModel() {
                 )
             }
 
-            // Подробности по каждой подписке — параллельно, и каждая ложится в
-            // свою карточку, как только пришла. Ждать самую медленную, чтобы
-            // показать все разом, незачем: карточки уже на экране.
-            coroutineScope {
-                cards.map { card -> async { loadDetails(card.id) } }.awaitAll()
-            }
+            // Цены нужны сразу. Устройства и автоплатёж нужны только открытой карточке.
+            loadExpandedDetails()
+            cards.map { card ->
+                async {
+                    val renewals = runOrNull { repo.renewalOptions(card.id) }
+                    ensureActive()
+                    updateCard(card.id) {
+                        it.copy(renewalOptions = renewals.orEmpty(), loading = false)
+                    }
+                }
+            }.awaitAll()
         }
     }
 
-    /** Догружает то, что кабинет считает по конкретной подписке. */
+    override fun expandedCard(id: Long?) {
+        if (expanded != id) detailJob?.cancel()
+        expanded = id
+        loadExpandedDetails()
+    }
+
+    private fun loadExpandedDetails() {
+        val id = expanded ?: return
+        if (_state.value.loading || id in loadedDetails || detailJob?.isActive == true) return
+        if (_state.value.cards.none { it.id == id }) return
+        detailJob = viewModelScope.launch {
+            loadDetails(id)
+            loadedDetails.add(id)
+        }
+    }
+
     private suspend fun loadDetails(subId: Long) = coroutineScope {
         val devicesDeferred = async {
             runOrNull {
@@ -250,7 +391,6 @@ class PlansViewModel : ViewModel() {
                 }
             }
         }
-        val renewalsDeferred = async { runOrNull { repo.renewalOptions(subId) } }
         val trafficDeferred = async { runOrNull { repo.trafficPackages(subId) } }
         val card = _state.value.cards.firstOrNull { it.id == subId }
         val autopayDeferred = async {
@@ -258,33 +398,23 @@ class PlansViewModel : ViewModel() {
         }
 
         val devices = devicesDeferred.await()
-        val renewals = renewalsDeferred.await()
         val traffic = trafficDeferred.await()
         val autopay = autopayDeferred.await()
 
+        ensureActive()
         // не ответило — оставляем прежнее, а не стираем
         updateCard(subId) {
             it.copy(
                 devices = devices ?: it.devices,
-                renewalOptions = renewals ?: it.renewalOptions,
                 trafficPackages = traffic ?: it.trafficPackages,
                 autopay = autopay ?: it.autopay,
-                loading = false,
             )
         }
     }
 
-    /** Скидка и предложения — для полосы «для вас скидка» над тарифами. */
-    private suspend fun loadPromo() {
-        val promo = ServiceLocator.promoRepository
-        val discount = runOrNull { promo.activeDiscount() }
-        val offers = runOrNull { promo.offers() }.orEmpty()
-        _state.update { it.copy(discount = discount, offersWaiting = offers.size) }
-    }
-
     // --- Автопродление ---
 
-    fun setAutopay(subId: Long, enabled: Boolean, daysBefore: Int? = null) {
+    override fun setAutopay(subId: Long, enabled: Boolean, daysBefore: Int?) {
         val card = _state.value.cards.firstOrNull { it.id == subId } ?: return
         val days = daysBefore ?: card.autopay?.daysBefore ?: 3
         // сразу двигаем переключатель — ответ кабинета либо подтвердит, либо вернёт как было
@@ -309,7 +439,7 @@ class PlansViewModel : ViewModel() {
     }
 
     /** Автоплатёж через СБП: подтверждают его на странице банка. */
-    fun enableRecurrent(subId: Long) {
+    override fun enableRecurrent(subId: Long) {
         _state.update { it.copy(purchasing = true, error = null, info = null) }
         viewModelScope.launch {
             repo.enableRecurrent(subId)
@@ -330,7 +460,7 @@ class PlansViewModel : ViewModel() {
     /** Ушли подтверждать автоплатёж в банк: по возвращении перечитать его состояние. */
     private var bankPending: Long? = null
 
-    fun onResumed() {
+    override fun onResumed() {
         // Вкладка живёт между переходами, и без этого «Тарифы» показывали
         // данные часовой давности: оплатили на «Балансе» — а здесь старый срок.
         val stale = System.currentTimeMillis() - lastLoadedAt > STALE_MS
@@ -346,20 +476,20 @@ class PlansViewModel : ViewModel() {
         }
     }
 
-    fun cancelRecurrent(subId: Long) = act("Автоплатёж через СБП отключён") { repo.cancelRecurrent(subId) }
+    override fun cancelRecurrent(subId: Long) = act("Автоплатёж через СБП отключён") { repo.cancelRecurrent(subId) }
 
-    fun openUrl(url: String, subId: Long? = null) {
+    override fun openUrl(url: String, subId: Long?) {
         if (subId != null) bankPending = subId
         _state.update { it.copy(openUrl = url) }
     }
 
-    fun consumeOpenUrl() {
+    override fun consumeOpenUrl() {
         _state.update { it.copy(openUrl = null) }
     }
 
     // --- Смена тарифа ---
 
-    fun startSwitch(subId: Long) {
+    override fun startSwitch(subId: Long) {
         val card = _state.value.cards.firstOrNull { it.id == subId } ?: return
         val candidates = _state.value.tariffs.filter { it.id != card.sub.tariffId }
         if (candidates.isEmpty()) {
@@ -369,7 +499,7 @@ class PlansViewModel : ViewModel() {
         _state.update { it.copy(switch = SwitchState(subId, card.title, candidates), error = null, info = null) }
     }
 
-    fun previewSwitch(target: TariffOffer) {
+    override fun previewSwitch(target: TariffOffer) {
         val current = _state.value.switch ?: return
         _state.update { it.copy(switch = current.copy(target = target, preview = null, loading = true, error = null)) }
         viewModelScope.launch {
@@ -389,15 +519,15 @@ class PlansViewModel : ViewModel() {
     }
 
     /** Назад к выбору тарифа из расчёта. */
-    fun backToSwitchList() {
+    override fun backToSwitchList() {
         _state.update { s -> s.copy(switch = s.switch?.copy(target = null, preview = null, error = null, loading = false)) }
     }
 
-    fun cancelSwitch() {
+    override fun cancelSwitch() {
         _state.update { it.copy(switch = null) }
     }
 
-    fun confirmSwitch() {
+    override fun confirmSwitch() {
         val switch = _state.value.switch ?: return
         val target = switch.target ?: return
         val preview = switch.preview ?: return
@@ -422,7 +552,7 @@ class PlansViewModel : ViewModel() {
 
     // --- Пауза суточного тарифа ---
 
-    fun toggleDailyPause(subId: Long) {
+    override fun toggleDailyPause(subId: Long) {
         _state.update { it.copy(purchasing = true, error = null, info = null) }
         viewModelScope.launch {
             repo.toggleDailyPause(subId)
@@ -442,7 +572,7 @@ class PlansViewModel : ViewModel() {
 
     // --- Сброс ссылки ---
 
-    fun revoke(subId: Long) {
+    override fun revoke(subId: Long) {
         val working = subId == _state.value.workingSubscriptionId
         _state.update { it.copy(purchasing = true, error = null, info = null) }
         viewModelScope.launch {
@@ -463,7 +593,7 @@ class PlansViewModel : ViewModel() {
         }
     }
 
-    fun deleteSubscription(subId: Long) {
+    override fun deleteSubscription(subId: Long) {
         _state.update { it.copy(purchasing = true, error = null, info = null) }
         viewModelScope.launch {
             val error = repo.deleteSubscription(subId)
@@ -502,7 +632,7 @@ class PlansViewModel : ViewModel() {
      * Поэтому это отдельное нажатие, а не побочный эффект просмотра карточки:
      * листать «Тарифы» и остаться без связи никто не подписывался.
      */
-    fun makeWorking(subId: Long) {
+    override fun makeWorking(subId: Long) {
         if (subId == _state.value.workingSubscriptionId) return
         if (VpnStateStore.state.value.let { it == VpnState.CONNECTED || it == VpnState.CONNECTING }) {
             _state.update { it.copy(info = "Отключите VPN, чтобы сменить подписку") }
@@ -531,7 +661,7 @@ class PlansViewModel : ViewModel() {
         }
     }
 
-    fun purchase(tariff: TariffOffer, period: PeriodPrice) = buy(
+    override fun purchase(tariff: TariffOffer, period: PeriodPrice) = buy(
         pending = PendingPurchase(
             kind = "buy",
             tariffId = tariff.id,
@@ -543,8 +673,9 @@ class PlansViewModel : ViewModel() {
         success = "Подписка оформлена!",
     ) { repo.purchaseTariffChecked(tariff.id, period.days) }
 
-    fun renew(subId: Long, period: PeriodPrice) {
-        val card = _state.value.cards.firstOrNull { it.id == subId }
+    override fun renew(subId: Long, period: PeriodPrice) {
+        val card = _state.value.cards.firstOrNull { it.id == subId } ?: return
+        if (card.loading || card.periods.currentPeriod(period.days) != period) return
         buy(
             pending = PendingPurchase(
                 kind = "renew",
@@ -552,7 +683,7 @@ class PlansViewModel : ViewModel() {
                 periodDays = period.days,
                 priceKopeks = period.priceKopeks,
                 missingKopeks = period.priceKopeks,
-                title = "${card?.title ?: "Подписка"} · продление на ${periodTitle(period)}",
+                title = "${card.title} · продление на ${periodTitle(period)}",
             ),
             success = "Подписка продлена!",
         ) { repo.renewChecked(period.days, subId) }
@@ -564,10 +695,21 @@ class PlansViewModel : ViewModel() {
      * а после зачисления эта покупка оплатится сама.
      */
     private fun buy(pending: PendingPurchase, success: String, block: suspend () -> PurchaseResult) {
+        if (_state.value.purchasing || _state.value.loading) return
         val owner = ServiceLocator.prefs.sessionId ?: return
         val cabinet = ServiceLocator.prefs.cachedBaseUrl
         _state.update { it.copy(purchasing = true, error = null, info = null) }
         viewModelScope.launch {
+            val price = pending.currentQuote()
+            ensureActive()
+            if (owner != ServiceLocator.prefs.sessionId || cabinet != ServiceLocator.prefs.cachedBaseUrl) return@launch
+            if (!pending.acceptsPrice(price)) {
+                _state.update { it.copy(purchasing = false, info = if (price == null)
+                    "Не удалось проверить цену. Повторите после обновления тарифов."
+                    else "Стоимость изменилась. Проверьте сумму и подтвердите заказ заново.") }
+                refresh()
+                return@launch
+            }
             when (val result = block()) {
                 PurchaseResult.Ok -> {
                     ServiceLocator.pendingPurchases.clear(owner)
@@ -575,8 +717,14 @@ class PlansViewModel : ViewModel() {
                     refresh()
                 }
                 is PurchaseResult.NotEnough -> {
-                    val snapshot = runOrNull { repo.subscriptions() }.orEmpty()
-                        .associate { it.id to it.endDate }
+                    val current = runOrNull { repo.subscriptions() }
+                    val snapshot = current?.associate { it.id to it.endDate }
+                    if (current == null || snapshot == null || !pending.copy(endDatesBefore = snapshot).canRetry(current)) {
+                        ServiceLocator.pendingPurchases.clear(owner)
+                        _state.update { it.copy(purchasing = false, error =
+                            "Не хватает средств. Не удалось проверить подписку. Автооплата отменена. Обновите тарифы и повторите заказ.") }
+                        return@launch
+                    }
                     val saved = ServiceLocator.pendingPurchases.save(
                         pending.copy(
                             ownerSession = owner,
@@ -593,28 +741,28 @@ class PlansViewModel : ViewModel() {
     }
 
     /** Экран увёл на пополнение — флаг больше не нужен. */
-    fun consumeTopUp() {
+    override fun consumeTopUp() {
         _state.update { it.copy(needTopUp = false) }
     }
 
     private fun periodTitle(period: PeriodPrice): String =
         if (period.daily) "посуточно" else "${period.days} дн."
 
-    fun buyDevices(subId: Long, count: Int) {
+    override fun buyDevices(subId: Long, count: Int) {
         if (count <= 0) return
         act("Устройства добавлены!") { repo.buyDevices(count, subId) }
     }
 
-    fun reduceDevices(subId: Long, newLimit: Int) {
+    override fun reduceDevices(subId: Long, newLimit: Int) {
         if (newLimit <= 0) return
         act("Лимит устройств уменьшен") { repo.reduceDevices(newLimit, subId) }
     }
 
-    fun buyTraffic(subId: Long, gb: Int) = act("Трафик добавлен!") {
+    override fun buyTraffic(subId: Long, gb: Int) = act("Трафик добавлен!") {
         repo.buyTraffic(gb, subId)
     }
 
-    fun activateTrial() = act("Пробный период активирован!") {
+    override fun activateTrial() = act("Пробный период активирован!") {
         if (repo.activateTrial()) null else "Не удалось активировать пробный период"
     }
 

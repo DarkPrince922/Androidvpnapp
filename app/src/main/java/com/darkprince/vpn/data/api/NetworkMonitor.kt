@@ -17,11 +17,26 @@ import android.os.SystemClock
  * умолчанию меняется за доли секунды, и это не обрыв.
  */
 object NetworkMonitor {
+    private val changes = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    )
+    val networkChanges: kotlinx.coroutines.flow.SharedFlow<Unit> = changes
+
     @Volatile private var lostAt = 0L
     @Volatile private var online = true
 
     fun start(context: Context) {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
+        // Физическая сеть может смениться и при непрерывной работе VPN.
+        runCatching {
+            val request = android.net.NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+            manager.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) { changes.tryEmit(Unit) }
+                override fun onLost(network: Network) { changes.tryEmit(Unit) }
+            })
+        }
         // Запустились без сети — помним об этом сразу. Иначе первое её
         // появление не считалось бы возвращением, и экраны, открытые
         // офлайн, так и оставались пустыми.
@@ -33,6 +48,7 @@ object NetworkMonitor {
         runCatching {
             manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    changes.tryEmit(Unit)
                     val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     if (validated && !online) {

@@ -29,9 +29,9 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -76,8 +76,9 @@ fun SupportScreen(
     var title by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
 
-    LaunchedEffect(Unit) {
-        viewModel.refresh()
+    androidx.lifecycle.compose.LifecycleStartEffect(viewModel) {
+        viewModel.showList()
+        onStopOrDispose { viewModel.hideList() }
     }
     LaunchedEffect(state.navigateToTicketId) {
         state.navigateToTicketId?.let { ticketId ->
@@ -170,8 +171,8 @@ fun SupportScreen(
                 }
 
                 ServiceDownBanner(
-                    "Новые обращения и ответы — когда сервис вернётся.",
-                    Modifier.padding(bottom = 8.dp),
+                    unavailable = "Новые обращения и ответы — когда сервис вернётся.",
+                    modifier = Modifier.padding(bottom = 8.dp),
                 )
                 Button(
                     onClick = {
@@ -191,7 +192,7 @@ fun SupportScreen(
                         Text("Написать напрямую в Telegram")
                         Spacer(Modifier.width(4.dp))
                         Icon(
-                            Icons.Default.OpenInNew,
+                            Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -284,6 +285,10 @@ fun SupportTicketScreen(
     var reply by remember(ticketId) { mutableStateOf("") }
     val listState = rememberLazyListState()
 
+    androidx.lifecycle.compose.LifecycleStartEffect(ticketId) {
+        viewModel.chatVisibility(true, ticketId)
+        onStopOrDispose { viewModel.chatVisibility(false, ticketId) }
+    }
     DisposableEffect(ticketId) {
         viewModel.openTicket(ticketId)
         onDispose { viewModel.leaveTicket() }
@@ -377,7 +382,7 @@ fun SupportTicketScreen(
                             if (state.sending) {
                                 LoadingDots()
                             } else {
-                                Icon(Icons.Default.Send, contentDescription = "Отправить")
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
                             }
                         }
                     }

@@ -3,7 +3,8 @@ package com.darkprince.vpn.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.drawable.ColorDrawable
+import androidx.core.graphics.drawable.toDrawable
+import androidx.core.net.toUri
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
@@ -154,9 +155,9 @@ class MainActivity : FragmentActivity() {
     fun openExternal(url: String) {
         try {
             if (url.startsWith("http")) {
-                CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url))
+                CustomTabsIntent.Builder().build().launchUrl(this, url.toUri())
             } else {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
             }
         } catch (_: ActivityNotFoundException) {
         }
@@ -165,7 +166,7 @@ class MainActivity : FragmentActivity() {
     /** Открыть Telegram по deep-link (нативно или через t.me). */
     fun openTelegram(tgUri: String, webUri: String) {
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tgUri)))
+            startActivity(Intent(Intent.ACTION_VIEW, tgUri.toUri()))
         } catch (_: ActivityNotFoundException) {
             openExternal(webUri)
         }
@@ -292,7 +293,7 @@ class MainActivity : FragmentActivity() {
         // отрисовал первый кадр. При светлой теме это заметная вспышка,
         // поэтому перекрашиваем окно до setContent, по сохранённому значению.
         window.setBackgroundDrawable(
-            ColorDrawable(paletteById(ServiceLocator.prefs.cachedTheme).background.toArgb())
+            paletteById(ServiceLocator.prefs.cachedTheme).background.toArgb().toDrawable()
         )
 
         setContent {
@@ -307,7 +308,7 @@ class MainActivity : FragmentActivity() {
             // прибитая в themes.xml на время запуска.
             val view = LocalView.current
             LaunchedEffect(palette) {
-                window.navigationBarColor = palette.background.toArgb()
+                window.setBackgroundDrawable(palette.background.toArgb().toDrawable())
                 WindowCompat.getInsetsController(window, view).apply {
                     isAppearanceLightStatusBars = palette.isLight
                     isAppearanceLightNavigationBars = palette.isLight
@@ -428,10 +429,11 @@ private fun AppRoot(
     // Нажали на уведомление: «Тарифы» — продлить, «Поддержка» — ответ,
     // «Панель» — новое обращение. Только когда вошли: иначе экрана нет.
     val openRequest by activity.openRequest.collectAsState()
-    LaunchedEffect(openRequest, authState.loggedIn) {
+    LaunchedEffect(openRequest, authState.loggedIn, adminState.roleChecked, adminState.isAdmin) {
         val route = openRequest ?: return@LaunchedEffect
         if (!authState.loggedIn) return@LaunchedEffect
-        activity.openRequest.value = null
+        if (route == "admin" && !adminState.roleChecked) return@LaunchedEffect
+        if (!activity.openRequest.compareAndSet(route, null)) return@LaunchedEffect
         if (route == "admin" && !adminState.isAdmin) return@LaunchedEffect
         navController.navigate(route) {
             popUpTo("home") { saveState = true }
@@ -549,10 +551,8 @@ private fun AppRoot(
             // гость заводит свой аккаунт, не теряя чужую подписку: экран тот же,
             // но выход отсюда — назад в приложение, а не на стартовый вход
             composable("upgrade") {
-                val homeViewModel: HomeViewModel = viewModel(viewModelStoreOwner = activity)
                 LaunchedEffect(authState.loggedIn) {
                     if (authState.loggedIn) {
-                        homeViewModel.refresh(forceServers = true)
                         navController.navigate("home") { popUpTo("home") { inclusive = true } }
                     }
                 }
@@ -623,7 +623,7 @@ private fun AppRoot(
                 // после покупки подтягиваем свою подписку: у бывшего гостя
                 // приложение сразу переходит с чужой ссылки на собственную
                 LaunchedEffect(plansState.info) {
-                    if (plansState.info != null) homeViewModel.refresh(forceServers = true)
+                    if (plansState.info != null && plansState.revoked == null) homeViewModel.refresh(forceServers = true)
                 }
                 PlansScreen(
                     viewModel = plansViewModel,
@@ -647,18 +647,28 @@ private fun AppRoot(
                 // новые — иначе VPN остался бы «включён» без связи.
                 LaunchedEffect(plansState.revoked) {
                     val revoked = plansState.revoked ?: return@LaunchedEffect
-                    plansViewModel.consumeRevoked()
                     val wasOn = com.darkprince.vpn.vpn.VpnStateStore.state.value.let {
                         it == com.darkprince.vpn.vpn.VpnState.CONNECTED ||
                             it == com.darkprince.vpn.vpn.VpnState.CONNECTING
                     }
+                    if (revoked.working) {
+                        homeViewModel.clearProfiles()
+                        XVpnService.forgetProfile(activity)
+                    }
                     homeViewModel.refresh(forceServers = true)
-                    homeViewModel.state.first { !it.loading }
-                    if (revoked.working && wasOn) {
+                    val loaded = homeViewModel.state.first { !it.loading }
+                    if (revoked.working && wasOn && loaded.serversSubId == revoked.subId &&
+                        loaded.error == null && com.darkprince.vpn.vpn.VpnStateStore.state.value.let {
+                            it == com.darkprince.vpn.vpn.VpnState.CONNECTED ||
+                                it == com.darkprince.vpn.vpn.VpnState.CONNECTING
+                        }
+                    ) {
                         homeViewModel.selectedProfile()?.let { profile ->
                             onConnect { XVpnService.start(activity, profile) }
                         }
                     }
+                    // Изменение ключа отменяет эффект. Погашаем событие только в самом конце.
+                    plansViewModel.consumeRevoked()
                 }
             }
             composable("balance") {
@@ -813,6 +823,7 @@ private fun AppRoot(
                 )
             }
             composable("news") {
+                LaunchedEffect(authState.loggedIn) { newsViewModel.ensureLoaded() }
                 NewsScreen(
                     viewModel = newsViewModel,
                     onOpen = { slug -> navController.navigate("news/$slug") },
@@ -828,6 +839,7 @@ private fun AppRoot(
                 DiagnosticsScreen(viewModel = diagnosticsViewModel)
             }
             composable("settings") {
+                val pingMethod by prefs.pingMethodFlow.collectAsState(initial = com.darkprince.vpn.core.model.PingMethod.GET)
                 val autoConnectMode by prefs.autoConnectFlow
                     .collectAsState(initial = AppPrefs.AUTO_OFF)
                 val killSwitch by prefs.killSwitchFlow.collectAsState(initial = false)
@@ -835,7 +847,10 @@ private fun AppRoot(
                 // Первая проверка идёт при запуске и может не удаться на
                 // ровном месте — сети ещё нет, токен просрочен. Переспрашиваем
                 // здесь, чтобы одна неудача не прятала панель до перезапуска.
-                LaunchedEffect(Unit) { adminViewModel.recheck() }
+                LaunchedEffect(authState.loggedIn) {
+                    adminViewModel.recheck()
+                    newsViewModel.ensureLoaded()
+                }
                 val userJson by prefs.userJsonFlow.collectAsState(initial = null)
                 val user = userJson?.let {
                     try {
@@ -847,8 +862,11 @@ private fun AppRoot(
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
                 val homeViewModel: HomeViewModel = viewModel(viewModelStoreOwner = activity)
                 var loggingOut by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+                val winter by prefs.winterFlow.collectAsState(initial = prefs.cachedWinter)
                 SettingsScreen(
                     user = user,
+                    winter = winter,
+                    onWinterChange = { scope.launch { prefs.setWinter(it) } },
                     guestMode = authState.guestMode,
                     usingSharedSubscription = authState.usingSharedSubscription,
                     // тему берём из composition, а не читаем настройку заново:
@@ -860,6 +878,8 @@ private fun AppRoot(
                     onOpenPromo = { navController.navigate("promo") },
                     onOpenDocs = { navController.navigate("docs") },
                     onOpenApps = { navController.navigate("apps") },
+                    pingMethod = pingMethod,
+                    onSelectPingMethod = { scope.launch { prefs.setPingMethod(it) } },
                     autoConnectMode = autoConnectMode,
                     onSelectAutoConnect = { mode ->
                         scope.launch {
@@ -888,6 +908,7 @@ private fun AppRoot(
                         scope.launch {
                             XVpnService.stop(activity)
                             XVpnService.forgetProfile(activity)
+                            homeViewModel.clearProfiles()
                             ServiceLocator.subscriptionRepository.exitGuestMode()
                             homeViewModel.refresh(forceServers = true)
                             navController.navigate("home") { popUpTo("home") { inclusive = true } }

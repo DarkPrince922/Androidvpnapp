@@ -1,6 +1,8 @@
 package com.darkprince.vpn.data.prefs
 
+import android.app.Application
 import android.content.Context
+import com.darkprince.vpn.core.model.ProxyProfile
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -9,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.darkprince.vpn.core.model.PingMethod
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,7 +32,7 @@ data class SessionKey(val id: String)
  * Хранилище настроек и токенов. Токены дополнительно кэшируются в памяти,
  * чтобы сетевые интерцепторы могли читать их синхронно.
  */
-class AppPrefs(private val context: Context) {
+class AppPrefs(private val context: Application) {
 
     private object Keys {
         val BASE_URL = stringPreferencesKey("base_url")
@@ -55,12 +58,16 @@ class AppPrefs(private val context: Context) {
         val GUEST_SUB_URL = stringPreferencesKey("guest_sub_url")
         val HIDDEN_UPDATE = intPreferencesKey("hidden_update_code")
         val COMPACT_HOME = booleanPreferencesKey("compact_home")
+        val WINTER = booleanPreferencesKey("winter_decor")
+        val FAVORITES = stringSetPreferencesKey("favorite_servers")
         val THEME = stringPreferencesKey("theme")
         val AUTOCONNECT = stringPreferencesKey("autoconnect_mode")
         val KILL_SWITCH = booleanPreferencesKey("kill_switch")
         val FAILOVER = booleanPreferencesKey("failover")
         val USER_STOPPED = booleanPreferencesKey("user_stopped")
-        val PINGS = stringPreferencesKey("last_pings")
+        val PINGS = stringPreferencesKey("last_pings_v2")
+        val PING_SCOPE = stringPreferencesKey("last_pings_scope")
+        val PING_METHOD = stringPreferencesKey("ping_method")
         // почему в прошлый раз оборвалась сессия: человек видит это на экране
         // входа, а мы — в обращении в поддержку
         val SESSION_END = stringPreferencesKey("session_end_reason")
@@ -105,6 +112,8 @@ class AppPrefs(private val context: Context) {
     /** Вид главного экрана и тема доступны до первого кадра. */
     @Volatile var cachedCompactHome: Boolean = false
         private set
+    @Volatile var cachedWinter: Boolean = true
+        private set
     @Volatile var cachedTheme: String? = null
         private set
 
@@ -144,6 +153,7 @@ class AppPrefs(private val context: Context) {
         // тема нужна синхронно: окно красится до первой отрисовки Compose,
         // иначе при светлой теме запуск начинается с тёмной вспышки
         cachedTheme = p[Keys.THEME]
+        cachedWinter = p[Keys.WINTER] ?: true
         cachedCompactHome = p[Keys.COMPACT_HOME] ?: false
         // идентификатор устройства для учёта в панели: один на установку
         cachedHwid = p[Keys.HWID] ?: java.util.UUID.randomUUID().toString().also { generated ->
@@ -158,6 +168,15 @@ class AppPrefs(private val context: Context) {
      * загрузке телефона Compose ещё нет, а решать, подключаться ли, уже надо.
      * Поэтому рядом с потоками лежат и синхронные чтения.
      */
+    val pingMethodFlow: Flow<PingMethod> = context.dataStore.data.map { PingMethod.from(it[Keys.PING_METHOD]) }
+
+    suspend fun setPingMethod(method: PingMethod) {
+        context.dataStore.edit {
+            if (PingMethod.from(it[Keys.PING_METHOD]) != method) it.remove(Keys.PINGS)
+            it[Keys.PING_METHOD] = method.name
+        }
+    }
+
     val autoConnectFlow: Flow<String> =
         context.dataStore.data.map { it[Keys.AUTOCONNECT] ?: AUTO_OFF }
 
@@ -217,13 +236,25 @@ class AppPrefs(private val context: Context) {
      * с первого попавшегося. Мерить их заново в момент сбоя нельзя — это
      * минуты ожидания там, где человек и так остался без связи.
      */
-    suspend fun savePings(pings: Map<String, Long>) {
+    private fun pingScope(servers: List<ProxyProfile>, network: Long?) =
+        listOf(network, servers.map { it.hashCode() }.sorted()).joinToString("|")
+
+    suspend fun savePings(pings: Map<String, Long>, method: PingMethod,
+                          servers: List<ProxyProfile>, network: Long?) {
         val packed = pings.entries.joinToString(";") { "${it.key.replace(';', ' ')}=${it.value}" }
-        context.dataStore.edit { it[Keys.PINGS] = packed }
+        context.dataStore.edit {
+            if (PingMethod.from(it[Keys.PING_METHOD]) == method) {
+                it[Keys.PINGS] = packed
+                it[Keys.PING_SCOPE] = "${it[Keys.SELECTED_SUBSCRIPTION]}|${pingScope(servers, network)}"
+            }
+        }
     }
 
-    fun pingsBlocking(): Map<String, Long> = runBlocking {
-        val packed = context.dataStore.data.first()[Keys.PINGS] ?: return@runBlocking emptyMap()
+    fun pingsBlocking(servers: List<ProxyProfile>, network: Long?): Map<String, Long> = runBlocking {
+        val data = context.dataStore.data.first()
+        if (data[Keys.PING_SCOPE] != "${data[Keys.SELECTED_SUBSCRIPTION]}|${pingScope(servers, network)}")
+            return@runBlocking emptyMap()
+        val packed = data[Keys.PINGS] ?: return@runBlocking emptyMap()
         packed.split(";").mapNotNull { pair ->
             val at = pair.lastIndexOf('=')
             if (at <= 0) return@mapNotNull null
@@ -237,6 +268,7 @@ class AppPrefs(private val context: Context) {
     suspend fun setGuestSubUrl(url: String?) {
         cachedGuestSubUrl = url
         context.dataStore.edit { p ->
+            if (url != p[Keys.GUEST_SUB_URL]) p.remove(Keys.FAVORITES)
             if (url == null) p.remove(Keys.GUEST_SUB_URL) else p[Keys.GUEST_SUB_URL] = url
         }
     }
@@ -247,6 +279,22 @@ class AppPrefs(private val context: Context) {
     suspend fun setCompactHome(enabled: Boolean) {
         context.dataStore.edit { it[Keys.COMPACT_HOME] = enabled }
         cachedCompactHome = enabled
+    }
+
+    val winterFlow = context.dataStore.data.map { it[Keys.WINTER] ?: true }
+
+    suspend fun setWinter(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.WINTER] = enabled }
+        cachedWinter = enabled
+    }
+
+    val favoritesFlow = context.dataStore.data.map { it[Keys.FAVORITES].orEmpty() }
+
+    suspend fun toggleFavorite(key: String) {
+        context.dataStore.edit { p ->
+            val old = p[Keys.FAVORITES].orEmpty()
+            p[Keys.FAVORITES] = if (key in old) old - key else old + key
+        }
     }
 
     val themeFlow: Flow<String?> = context.dataStore.data.map { it[Keys.THEME] }
@@ -294,6 +342,8 @@ class AppPrefs(private val context: Context) {
     // Каждая подписка держит свой список серверов, ссылку и выбранный сервер,
     // поэтому переключение между подписками ничего не теряет.
 
+    private fun updatedKey(id: Long?) = longPreferencesKey("sub_updated_${id ?: "default"}")
+    private fun sourceKey(id: Long?) = stringPreferencesKey("sub_source_${id ?: "default"}")
     private fun serversKey(subId: Long?) = stringPreferencesKey("servers_raw_${subId ?: "default"}")
     private fun subUrlKey(subId: Long?) = stringPreferencesKey("sub_url_${subId ?: "default"}")
     private fun userInfoKey(subId: Long?) = stringPreferencesKey("sub_userinfo_${subId ?: "default"}")
@@ -347,10 +397,54 @@ class AppPrefs(private val context: Context) {
         }
     }
 
+    /** Удаляем снимок вместе с URL. Старый адрес не должен ожить после перезапуска. */
+    suspend fun forgetSubscription(id: Long?, owner: String?, clearSelection: Boolean = false) {
+        context.dataStore.edit { data ->
+            if (data[Keys.SESSION_ID] != owner) return@edit
+            data.remove(serversKey(id))
+            data.remove(sourceKey(id))
+            data.remove(updatedKey(id))
+            data.remove(subUrlKey(id))
+            data.remove(userInfoKey(id))
+            if (data[Keys.SELECTED_SUBSCRIPTION] == id) {
+                data.remove(Keys.SUB_URL)
+                data.remove(Keys.SERVERS_RAW)
+                if (clearSelection) data.remove(Keys.SELECTED_SUBSCRIPTION)
+            }
+        }
+    }
+
     suspend fun setServersRawFor(subId: Long?, raw: String?) {
         context.dataStore.edit { p ->
+            p.remove(updatedKey(subId))
+            p.remove(sourceKey(subId))
             if (raw == null) p.remove(serversKey(subId)) else p[serversKey(subId)] = raw
         }
+    }
+
+    suspend fun snapshotIsFresh(id: Long?, url: String): Boolean {
+        val p = context.dataStore.data.first()
+        return com.darkprince.vpn.data.repo.freshSnapshot(
+            p[updatedKey(id)] ?: 0L, System.currentTimeMillis(),
+            p[sourceKey(id)] == url && !p[serversKey(id)].isNullOrEmpty()
+        )
+    }
+
+    // Кэш, его источник и время обновляются вместе. Старой сессии запись запрещена.
+    suspend fun saveSnapshot(
+        id: Long?, url: String, raw: String, info: String?, owner: String?, guest: String?,
+    ): Boolean {
+        var saved = false
+        context.dataStore.edit { p ->
+            if (owner != p[Keys.SESSION_ID] || guest != p[Keys.GUEST_SUB_URL]) return@edit
+            p[serversKey(id)] = raw
+            if (info == null) p.remove(userInfoKey(id)) else p[userInfoKey(id)] = info
+            p[sourceKey(id)] = url
+            p[updatedKey(id)] = System.currentTimeMillis()
+            if (id != null) p[subUrlKey(id)] = url
+            saved = true
+        }
+        return saved
     }
 
     suspend fun subUrlFor(subId: Long?): String? = context.dataStore.data.first()[subUrlKey(subId)]
@@ -463,8 +557,9 @@ class AppPrefs(private val context: Context) {
         }
     }
 
-    suspend fun setSubscriptionUrl(url: String?) {
+    suspend fun setSubscriptionUrl(url: String?, owner: String? = sessionId) {
         context.dataStore.edit { p ->
+            if (p[Keys.SESSION_ID] != owner) return@edit
             if (url == null) p.remove(Keys.SUB_URL) else p[Keys.SUB_URL] = url
         }
     }
@@ -550,8 +645,11 @@ class AppPrefs(private val context: Context) {
                 p.remove(Keys.SUB_USERINFO)
                 p.remove(Keys.SELECTED_SUBSCRIPTION)
                 p.remove(Keys.SELECTED_SERVER)
+                p.remove(Keys.PINGS)
+                p.remove(Keys.PING_SCOPE)
+                p.remove(Keys.FAVORITES)
                 val prefixes = listOf(
-                    "servers_raw_",
+                    "servers_raw_", "sub_updated_", "sub_source_",
                     "sub_url_",
                     "sub_userinfo_",
                     "selected_server_",

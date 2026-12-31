@@ -65,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -1519,7 +1520,7 @@ private fun AdminSubscriptionCard(
         Spacer(Modifier.height(12.dp))
         Text("Устройства", style = MaterialTheme.typography.labelLarge)
         Spacer(Modifier.height(6.dp))
-        var limit by remember(sub.id, sub.deviceLimit) { mutableStateOf(sub.deviceLimit) }
+        var limit by remember(sub.id, sub.deviceLimit) { mutableIntStateOf(sub.deviceLimit) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(
                 onClick = { if (limit > 1) limit-- },

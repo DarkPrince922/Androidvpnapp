@@ -11,7 +11,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -42,7 +41,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -53,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -72,19 +71,25 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.darkprince.vpn.core.model.PingMethod
 import com.darkprince.vpn.ui.theme.AlpineScene
 import com.darkprince.vpn.ui.theme.AquaIcon
 import com.darkprince.vpn.ui.theme.AquaIconView
 import com.darkprince.vpn.ui.theme.BrandColors
+import com.darkprince.vpn.ui.theme.FestiveMark
 import com.darkprince.vpn.ui.theme.GroupCard
 import com.darkprince.vpn.ui.theme.LocalBottomInset
 import com.darkprince.vpn.ui.theme.LocalPalette
 import com.darkprince.vpn.ui.theme.PrinceMark
+import com.darkprince.vpn.ui.theme.PulseScene
 import com.darkprince.vpn.ui.theme.ServiceDownBanner
+import com.darkprince.vpn.ui.theme.bleedHorizontally
 import com.darkprince.vpn.ui.theme.ink
 import com.darkprince.vpn.ui.theme.nameWithoutEmoji
 import com.darkprince.vpn.ui.vm.HomeUiState
@@ -125,6 +130,10 @@ fun HomeScreen(
     val updateProgress by viewModel.updateProgress.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val switchedFrom by viewModel.switchedFrom.collectAsStateWithLifecycle()
+    val winter by viewModel.winter.collectAsStateWithLifecycle(initialValue = viewModel.initialWinter)
+    val favorites by viewModel.favorites.collectAsStateWithLifecycle(initialValue = emptySet())
+    val method by viewModel.pingMethod.collectAsStateWithLifecycle(initialValue = PingMethod.GET)
+    val activeProfile by VpnStateStore.activeProfileName.collectAsStateWithLifecycle()
     val connectedSince by VpnStateStore.connectedSince.collectAsStateWithLifecycle()
 
     LaunchedEffect(notice) {
@@ -165,6 +174,12 @@ fun HomeScreen(
         onOpenPlans = onOpenPlans,
         onSelectServer = viewModel::selectServer,
         onPing = viewModel::pingAll,
+        winter = winter,
+        activeProfile = activeProfile,
+        tools = ServerTools(
+            favorites, viewModel::toggleFavorite, method, viewModel::setPingMethod,
+            viewModel::cancelPing, viewModel::pingOne,
+        ),
         onRefresh = { viewModel.refresh(forceServers = true, notify = true) },
     )
 }
@@ -189,6 +204,9 @@ fun HomeContent(
     onRefresh: () -> Unit = {},
     compact: Boolean = false,
     onCompactChange: (Boolean) -> Unit = {},
+    winter: Boolean = true,
+    activeProfile: String? = null,
+    tools: ServerTools = ServerTools(),
 ) {
     val scheme = MaterialTheme.colorScheme
     val palette = LocalPalette.current
@@ -201,23 +219,50 @@ fun HomeContent(
     val density = LocalDensity.current
     val bottom = maxOf(LocalBottomInset.current, with(density) { WindowInsets.ime.getBottom(this).toDp() })
     var query by rememberSaveable(state.serversSubId) { mutableStateOf("") }
-    var byPing by rememberSaveable { mutableStateOf(false) }
+    var showDetails by rememberSaveable(state.serversSubId) { mutableStateOf(false) }
+    val displayName = activeProfile?.takeIf { connected && it.isNotBlank() } ?: server?.name
+    val current = if (server?.name == displayName) server else state.servers.firstOrNull { it.name == displayName }
+    if (showDetails) {
+        PulseSheet("Подключение", { showDetails = false }) {
+            Text(displayName?.let(::nameWithoutEmoji) ?: "Сервер не выбран",
+                style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 10.dp))
+            SessionLine("Статус") { Text(vpnState.label) }
+            if (connected) {
+                SessionLine("Время") { SessionTimer(connectedSince) }
+                SessionLine("Получено") { Text(formatBytes(stats.downlinkBytes)) }
+                SessionLine("Отправлено") { Text(formatBytes(stats.uplinkBytes)) }
+            }
+            current?.let { profile ->
+                SessionLine(tools.method.title) { Text(pingLabel(state.pings[profile.key])) }
+            }
+            SubscriptionCard(state, sub, connected || connecting, {
+                showDetails = false
+                onSelectSubscription(it)
+            }, onOpenPlans?.let { open -> { showDetails = false; open() } }, Modifier.padding(top = 12.dp))
+            if (!connecting && (connected || server != null)) {
+                androidx.compose.material3.Button(
+                    onClick = { showDetails = false; onPowerClick() },
+                    modifier = Modifier.fillMaxWidth().padding(top = 18.dp).heightIn(min = 48.dp),
+                ) { Text(if (connected) "Отключить" else "Подключить") }
+            }
+        }
+    }
     val focus = LocalFocusManager.current
     val summary: @Composable () -> Unit = {
-        Column(Modifier.fillMaxWidth()) {
-            if (!compact) {
-                AlpineScene(Modifier.fillMaxWidth().aspectRatio(2.6f).clip(RoundedCornerShape(12.dp)))
-                Spacer(Modifier.height(14.dp))
-            }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             ConnectionControls(
-                vpnState, server?.name?.let(::nameWithoutEmoji), connectedSince, stats,
-                compact, onPowerClick,
+                vpnState, displayName, connectedSince, stats, sub, compact, winter, server != null,
+                onPowerClick = onPowerClick, onDetails = { showDetails = true },
+                onDate = {
+                    if (state.subscriptions.size > 1 || onOpenPlans == null) showDetails = true
+                    else onOpenPlans()
+                },
             )
             if (vpnState == VpnState.ERROR) {
                 Text(vpnError ?: "Не удалось подключиться", color = scheme.error,
                     fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             }
-            SubscriptionCard(
+            if (state.subscriptions.size > 1 || (sub.limitGb ?: 0.0) > 0) SubscriptionCard(
                 state = state, sub = sub, locked = connected || connecting,
                 onSelectSubscription = onSelectSubscription, onOpenPlans = onOpenPlans,
                 modifier = Modifier.padding(top = 12.dp),
@@ -225,8 +270,8 @@ fun HomeContent(
 
             // --- то, о чём нужно сказать сейчас ---
             ServiceDownBanner(
-                "Обновить подписку, оплатить и продлить можно будет, когда сервис вернётся.",
-                Modifier.padding(top = 12.dp),
+                unavailable = "Обновить подписку, оплатить и продлить можно будет, когда сервис вернётся.",
+                modifier = Modifier.padding(top = 12.dp),
             )
 
             // напоминания из кабинета: то, что админ просит сделать сейчас
@@ -282,7 +327,7 @@ fun HomeContent(
     Box(Modifier.fillMaxSize().padding(bottom = bottom)
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         Column(Modifier.fillMaxSize()) {
-            HomeHeader(compact) {
+            HomeHeader(compact, winter) {
                 focus.clearFocus()
                 onCompactChange(!compact)
             }
@@ -291,7 +336,8 @@ fun HomeContent(
                 Row(Modifier.fillMaxSize()) {
                     ServerList(
                         state = state, query = query, onQuery = { query = it },
-                        byPing = byPing, onSort = { byPing = !byPing },
+                        tools = tools,
+                        selectedIndex = if (current == server) state.selectedServer else state.servers.indexOf(current),
                         onSelectServer = onSelectServer, onPing = onPing, onRefresh = onRefresh,
                         summary = if (split) null else summary,
                         compact = compact,
@@ -299,7 +345,7 @@ fun HomeContent(
                             .background(if (split) palette.panel else Color.Transparent),
                     )
                     if (split) {
-                        Column(Modifier.weight(.58f).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        Column(Modifier.weight(.58f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                             summary()
                         }
                     }
@@ -311,140 +357,243 @@ fun HomeContent(
 }
 
 @Composable
-private fun HomeHeader(compact: Boolean, onToggle: () -> Unit) {
+private fun HomeHeader(compact: Boolean, winter: Boolean, onToggle: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val scale = LocalDensity.current.fontScale
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp),
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp).heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        PrinceMark(Modifier.size(21.dp, 25.dp))
-        Spacer(Modifier.width(9.dp))
-        Row(Modifier.weight(1f)) {
-            Text("DarkPrince", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (scale < 1.5f) Text(" VPN", fontSize = 17.sp, color = scheme.onSurfaceVariant, maxLines = 1)
-        }
-        val label = if (compact) "Развернуть" else "Компактно"
-        Row(
-            Modifier.widthIn(min = 48.dp).heightIn(min = 52.dp).clip(RoundedCornerShape(10.dp))
-                .semantics { contentDescription = label }
-                .clickable(role = Role.Button, onClick = onToggle).padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
-        ) {
-            val tint = if (compact) scheme.primary else scheme.onSurfaceVariant
-            AquaIconView(if (compact) AquaIcon.Expand else AquaIcon.Collapse, tint, size = 18.dp)
-            if (scale < 1.15f) {
-                Spacer(Modifier.width(6.dp))
-                Text(label, color = tint, fontSize = 12.sp, maxLines = 1)
+        PrinceMark(Modifier.size(22.dp, 26.dp))
+        Spacer(Modifier.width(10.dp))
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text("DarkPrince", fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-.65).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (scale < 1.4f) Text(" VPN", fontSize = 17.sp, color = scheme.onSurfaceVariant, maxLines = 1)
+            if (winter && scale < 1.3f) {
+                Spacer(Modifier.width(9.dp))
+                FestiveMark(Modifier.size(15.dp, 19.dp))
             }
+        }
+        val label = if (compact) "Развернуть" else "Компактный вид"
+        Box(
+            Modifier.size(48.dp).clip(CircleShape)
+                .semantics { contentDescription = label }
+                .clickable(role = Role.Button, onClick = onToggle),
+            contentAlignment = Alignment.Center,
+        ) {
+            AquaIconView(if (compact) AquaIcon.Expand else AquaIcon.Collapse,
+                if (compact) scheme.primary else scheme.onSurfaceVariant, size = 21.dp)
         }
     }
 }
 
+private val VpnState.label: String get() = when (this) {
+    VpnState.CONNECTED -> "Подключено"
+    VpnState.CONNECTING -> "Подключение…"
+    VpnState.DISCONNECTED -> "Отключено"
+    VpnState.ERROR -> "Ошибка"
+}
+
 @Composable
 private fun ConnectionControls(
-    state: VpnState, serverName: String?, since: Long?, stats: TrafficStats,
-    compact: Boolean, onPowerClick: () -> Unit,
+    state: VpnState, serverName: String?, since: Long?, stats: TrafficStats, sub: SubSummary,
+    compact: Boolean, winter: Boolean, enabled: Boolean, onPowerClick: () -> Unit,
+    onDetails: () -> Unit, onDate: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val connected = state == VpnState.CONNECTED
     val connecting = state == VpnState.CONNECTING
-    val enabled = !connecting && (connected || serverName != null)
-    val status = when (state) {
-        VpnState.CONNECTED -> "Подключено"
-        VpnState.CONNECTING -> "Подключение…"
-        VpnState.DISCONNECTED -> "Отключено"
-        VpnState.ERROR -> "Ошибка"
-    }
     val dot = when (state) {
         VpnState.CONNECTED -> scheme.primary
         VpnState.CONNECTING -> BrandColors.Warning
         VpnState.DISCONNECTED -> scheme.onSurfaceVariant
         VpnState.ERROR -> scheme.error
     }
-    val button: @Composable (Modifier) -> Unit = { modifier ->
-        val tint = when {
-            !enabled -> scheme.onSurfaceVariant
-            connected -> scheme.onSurface
-            else -> scheme.onPrimary
-        }
-        Row(
-            modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
-                .background(if (!connected && enabled) scheme.primary else ink(.08f))
-                .clickable(enabled = enabled, role = Role.Button, onClick = onPowerClick)
-                .padding(horizontal = 14.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (connecting) {
-                CircularProgressIndicator(Modifier.size(18.dp), color = tint, strokeWidth = 2.dp)
-            } else {
-                if (compact) {
-                    AquaIconView(AquaIcon.Power, tint, size = 18.dp)
-                    Spacer(Modifier.width(8.dp))
+    val city = remember(serverName) { serverName?.let { serverLabel(it).headline } }
+    val scale = LocalDensity.current.fontScale
+    Row(Modifier.fillMaxWidth().padding(top = if (compact) 2.dp else 10.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClickLabel = "Данные сеанса", onClick = onDetails)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(7.dp).background(dot, CircleShape))
+                Spacer(Modifier.width(7.dp))
+                Text(state.label, fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = (-.15).sp)
+                if (connected && scale <= 1.15f) {
+                    Box(Modifier.padding(horizontal = 10.dp).size(1.dp, 11.dp).background(ink(.22f)))
+                    SessionTimer(since)
                 }
-                Text(if (connected) "Отключить" else "Подключить",
-                    color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
+            if (connected && scale > 1.15f) SessionTimer(since)
+            Spacer(Modifier.height(if (compact) 1.dp else 5.dp))
+            LocationTitle(city ?: "Выберите сервер", compact)
+        }
+        Spacer(Modifier.width(9.dp))
+        val active = !connecting && (connected || enabled)
+        val label = when {
+            connecting -> "Подключение"
+            connected -> "Отключить VPN"
+            else -> "Подключить VPN"
+        }
+        val solid = connected && active
+        val tint = when {
+            connecting -> scheme.primary
+            !active -> scheme.onSurfaceVariant
+            solid -> scheme.onPrimary
+            else -> scheme.primary
+        }
+        Box(
+            Modifier.size(if (compact) 48.dp else 60.dp).clip(CircleShape)
+                .background(when {
+                    solid -> scheme.primary
+                    active || connecting -> scheme.primary.copy(alpha = .15f)
+                    else -> ink(.08f)
+                })
+                .semantics { contentDescription = label }
+                .clickable(enabled = active, role = Role.Button, onClick = onPowerClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (connecting) Spinner(25.dp, tint)
+            else AquaIconView(AquaIcon.Power, tint, size = if (compact) 22.dp else 28.dp, stroke = 2.1f)
+        }
+    }
+    if (!compact) {
+        val art = Modifier.fillMaxWidth().clickable(role = Role.Button,
+            onClickLabel = "Открыть", onClick = onDetails)
+            .semantics { contentDescription = "Сведения о подключении" }
+        if (LocalPalette.current.id == "alpine") {
+            AlpineScene(art.aspectRatio(2.8f).clip(RoundedCornerShape(13.dp)), winter)
+        } else {
+            // От края до края экрана, независимо от отступов у текста.
+            PulseScene(state, winter, art.bleedHorizontally(20.dp)
+                .heightIn(min = 86.dp, max = 145.dp).aspectRatio(3.333f))
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val stacked = compact || maxWidth < 308.dp || LocalDensity.current.fontScale > 1.12f
-        Column {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).background(dot, CircleShape))
-                        Spacer(Modifier.width(8.dp))
-                        Text(status, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-.4).sp)
-                    }
-                    Text(serverName ?: "Выберите сервер", color = scheme.onSurfaceVariant,
-                        fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val narrow = maxWidth < 266.dp || scale > 1.15f || (scale > 1f && maxWidth < 310.dp)
+        val shortDate = maxWidth < 320.dp && scale <= 1f
+        val details: @Composable () -> Unit = {
+            Row(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button,
+                onClickLabel = "Данные сеанса", onClick = onDetails),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (connected && !compact) {
+                    Traffic(AquaIcon.Down, "Получено", stats.downlinkBytes, scheme.primary)
+                    Spacer(Modifier.width(10.dp))
+                    Traffic(AquaIcon.Up, "Отправлено", stats.uplinkBytes, scheme.onSurfaceVariant)
+                } else {
+                    Text(if (sub.title == "Подписка") "Подробнее" else sub.title, fontSize = 13.sp, color = scheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (!stacked) button(Modifier.padding(start = 6.dp))
-                if (compact && connected) SessionTimer(since)
             }
-            if (stacked) button(Modifier.padding(top = 10.dp).fillMaxWidth())
+        }
+        val date: @Composable () -> Unit = {
+            val color = when {
+                sub.expired -> scheme.error
+                (sub.daysLeft ?: 99) <= 7 && !LocalPalette.current.isLight -> BrandColors.Warning
+                else -> scheme.onSurfaceVariant
+            }
+            Row(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onDate),
+                verticalAlignment = Alignment.CenterVertically) {
+                AquaIconView(AquaIcon.Date, color, size = 16.dp, stroke = 1.7f)
+                Spacer(Modifier.width(5.dp))
+                Text(remember(sub, shortDate) { sub.badge(shortDate) }, fontSize = 12.sp, color = color, lineHeight = 16.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                AquaIconView(AquaIcon.Chevron, color, size = 14.dp)
+            }
+        }
+        if (narrow && connected && !compact) {
+            Column { details(); date() }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).padding(end = 4.dp)) { details() }
+                date()
+            }
         }
     }
-    if (connected && !compact) {
-        HorizontalDivider(Modifier.padding(vertical = 11.dp), color = ink(.11f))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column {
-                StatLabel("Время")
-                SessionTimer(since)
+    HorizontalDivider(color = ink(.11f))
+}
+
+/**
+ * Подбираем размер по ширине глифов, а не количеству букв.
+ * Для длинных названий оставляем две сбалансированные строки.
+ */
+@Composable
+private fun LocationTitle(title: String, compact: Boolean) {
+    val measurer = rememberTextMeasurer()
+    val base = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val width = constraints.maxWidth
+        val style = remember(title, compact, width, measurer, base) {
+            fun font(size: Int) = base.copy(
+                fontSize = size.sp, letterSpacing = (-size * .043f).sp,
+                lineHeight = (size + if (size >= 30) 5 else 3).sp,
+                lineBreak = LineBreak.Heading,
+            )
+            val sizes = if (compact) listOf(21, 19, 17) else listOf(38, 35, 32, 29, 26, 24, 22)
+            val chosen = sizes.firstOrNull { size ->
+                measurer.measure(title, font(size), softWrap = false, maxLines = 1).size.width <= width
             }
-            Column {
-                StatLabel("Получено")
-                StatValue(formatBytes(stats.downlinkBytes))
-            }
-            Column {
-                StatLabel("Отправлено")
-                StatValue(formatBytes(stats.uplinkBytes))
-            }
+            font(chosen ?: if (compact) 18 else 22)
         }
+        val shown = remember(title, width, style, measurer) {
+            val hyphen = title.indexOf('-')
+            if (hyphen > 0 && !title.contains(' ') &&
+                measurer.measure(title, style, softWrap = false, maxLines = 1).size.width > width
+            ) title.substring(0, hyphen + 1) + "\n" + title.substring(hyphen + 1) else title
+        }
+        Text(shown, style = style, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-private fun StatLabel(label: String) {
-    Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-@Composable
-private fun StatValue(text: String) {
-    Text(text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+private fun Traffic(icon: AquaIcon, label: String, bytes: Long, tint: Color) {
+    val formatted = formatBytes(bytes)
+    Row(Modifier.semantics(mergeDescendants = true) { contentDescription = label },
+        verticalAlignment = Alignment.CenterVertically) {
+        AquaIconView(icon, tint, Modifier.rotate(45f), size = 15.dp, stroke = 2.15f)
+        Spacer(Modifier.width(3.dp))
+        Text(formatted, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.35).sp)
+    }
 }
 
 @Composable
 private fun SessionTimer(since: Long?) {
-    var now by remember(since) { mutableStateOf(SystemClock.elapsedRealtime()) }
+    var now by remember(since) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(since) {
         while (since != null) {
             now = SystemClock.elapsedRealtime()
             delay(1000)
         }
     }
-    StatValue(formatDuration(((now - (since ?: now)) / 1000).coerceAtLeast(0)))
+    Text(formatDuration(((now - (since ?: now)) / 1000).coerceAtLeast(0)),
+        fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun PulseSheet(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onClose,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                ToolIcon(AquaIcon.Close, "Закрыть", onClick = onClose)
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SessionLine(label: String, value: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+        value()
+    }
 }
 
 @Composable
@@ -465,10 +614,20 @@ private data class SubSummary(
     val current: com.darkprince.vpn.data.api.dto.SubscriptionListItem?,
     val title: String,
     val daysLeft: Int?,
-    val untilShort: String?,
+    val date: SubscriptionDate?,
     val usedGb: Double?,
     val limitGb: Double?,
-)
+    val expired: Boolean,
+) {
+    fun badge(short: Boolean): String = when {
+        expired -> "Истекла"
+        daysLeft == 0 -> "Сегодня"
+        daysLeft == 1 -> "До завтра"
+        date != null -> "до ${date.label(short)}"
+        daysLeft != null -> "$daysLeft ${daysWord(daysLeft)}"
+        else -> "Подписка"
+    }
+}
 
 private fun summarizeSubscription(state: HomeUiState): SubSummary {
     val current = state.selectedSubscription
@@ -481,11 +640,8 @@ private fun summarizeSubscription(state: HomeUiState): SubSummary {
 
     val title = current?.displayName ?: account?.tariffName ?: "Подписка"
 
-    val daysLeft = current?.endDate?.let(::daysUntil)
-        ?: account?.daysLeft
-        ?: userInfo?.expireUnix?.takeIf { it > 0 }?.let {
-            ((it * 1000 - System.currentTimeMillis()) / 86_400_000L).toInt()
-        }
+    val date = subscriptionDate(current?.endDate ?: account?.endDate, userInfo?.expireUnix)
+    val daysLeft = date?.daysFrom(java.time.LocalDate.now()) ?: account?.daysLeft
 
     val usedGb = current?.trafficUsedGb
         ?: account?.trafficUsedGb
@@ -501,25 +657,13 @@ private fun summarizeSubscription(state: HomeUiState): SubSummary {
         current = current,
         title = title,
         daysLeft = daysLeft,
-        untilShort = untilShort(current?.endDate, userInfo?.expireUnix),
+        date = date,
+        expired = current?.status?.equals("expired", true) == true ||
+            account?.status?.equals("expired", true) == true || (daysLeft ?: 0) < 0 ||
+            date?.instant?.isAfter(java.time.Instant.now()) == false,
         usedGb = usedGb,
         limitGb = limitGb,
     )
-}
-
-/** Дата окончания как «22.08.2028»; null — даты нет. */
-private fun untilShort(raw: String?, expireUnix: Long?): String? {
-    val instant = runCatching {
-        when {
-            raw != null -> runCatching { java.time.OffsetDateTime.parse(raw).toInstant() }
-                .getOrElse { java.time.LocalDateTime.parse(raw).toInstant(java.time.ZoneOffset.UTC) }
-            expireUnix != null && expireUnix > 0 -> java.time.Instant.ofEpochSecond(expireUnix)
-            else -> null
-        }
-    }.getOrNull() ?: return null
-    return java.time.format.DateTimeFormatter
-        .ofPattern("dd.MM.yyyy", Locale.forLanguageTag("ru"))
-        .format(instant.atZone(java.time.ZoneId.systemDefault()))
 }
 
 /**
@@ -547,7 +691,7 @@ private fun SubscriptionCard(
         }
     }
     val multi = state.subscriptions.size > 1
-    val expired = sub.daysLeft != null && sub.daysLeft <= 0
+    val expired = sub.expired
     val limited = sub.limitGb != null && sub.limitGb > 0
 
     Box(modifier) {
@@ -583,7 +727,7 @@ private fun SubscriptionCard(
                     Text(
                         when {
                             lockHint -> "Отключите VPN, чтобы сменить"
-                            sub.untilShort != null -> "до ${sub.untilShort}"
+                            sub.date != null -> "до ${sub.date.full}"
                             else -> "Срок неизвестен"
                         },
                         fontSize = 12.sp,
@@ -602,7 +746,7 @@ private fun SubscriptionCard(
                         else -> scheme.primary
                     }
                     Text(
-                        if (expired) "Истекла" else "${sub.daysLeft} ${daysWord(sub.daysLeft)}",
+                        if (expired) "Истекла" else if (sub.daysLeft == 0) "Сегодня" else "${sub.daysLeft} ${daysWord(sub.daysLeft)}",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = tint,
@@ -670,15 +814,17 @@ private fun SubscriptionOption(
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val days = item.endDate?.let(::daysUntil)
+    val date = subscriptionDate(item.endDate)
+    val days = date?.daysFrom(java.time.LocalDate.now())
     val (status, tint) = when {
         !item.isActive -> "Неактивна" to scheme.error
         days == null -> "" to scheme.onSurfaceVariant
-        days <= 0 -> "Истекла" to scheme.error
+        days < 0 -> "Истекла" to scheme.error
+        days == 0 -> "Сегодня" to BrandColors.Warning
         days <= 7 -> "$days ${daysWord(days)}" to BrandColors.Warning
         else -> "$days ${daysWord(days)}" to scheme.primary
     }
-    val until = untilShort(item.endDate, null)
+    val until = date?.full
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -700,7 +846,7 @@ private fun SubscriptionOption(
             )
             if (until != null) {
                 Text(
-                    if (days != null && days <= 0) "закончилась $until" else "до $until",
+                    if (days != null && days < 0) "закончилась $until" else "до $until",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = scheme.onSurfaceVariant,
@@ -904,24 +1050,6 @@ internal fun NoticeBar(notice: Notice) {
     }
 }
 
-/**
- * Сколько дней осталось до даты окончания подписки. Кабинет отдаёт дату
- * строкой ISO — берём из неё только календарный день, время и часовой пояс
- * для «осталось дней» роли не играют.
- */
-private fun daysUntil(endDate: String): Int? = try {
-    val date = java.time.LocalDate.parse(endDate.take(10))
-    // без обрезки по нулю: у истёкшей подписки число уходит в минус, и по
-    // нему её видно. Раньше и вчерашняя, и годовой давности показывались
-    // одинаково — «осталось 0 дней»
-    java.time.temporal.ChronoUnit.DAYS
-        .between(java.time.LocalDate.now(), date)
-        .toInt()
-} catch (_: Exception) {
-    null
-}
-
-/** Карточка напоминания: заголовок, текст, кнопка из кабинета и «закрыть». */
 @Composable
 private fun ReminderCard(
     card: com.darkprince.vpn.data.api.dto.ReminderCardDto,

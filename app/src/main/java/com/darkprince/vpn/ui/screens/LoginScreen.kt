@@ -95,9 +95,9 @@ fun LoginScreen(
         )
         WinterScene(Modifier.padding(top = 6.dp))
         ServiceDownBanner(
-            "Вход и регистрация заработают, как только сервис вернётся. " +
+            unavailable = "Вход и регистрация заработают, как только сервис вернётся. " +
                 "Если вам дали ссылку на подписку — подключиться по ней можно уже сейчас.",
-            Modifier.padding(top = 16.dp),
+            modifier = Modifier.padding(top = 16.dp),
         )
 
         if (upgradeMode) {

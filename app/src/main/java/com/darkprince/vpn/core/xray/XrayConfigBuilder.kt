@@ -31,7 +31,9 @@ object XrayConfigBuilder {
 
     private val json = Json { prettyPrint = false }
 
-    fun build(profile: ProxyProfile): String {
+    fun build(profile: ProxyProfile): String = template(profile).toString()
+
+    internal fun template(profile: ProxyProfile): JsonObject {
         profile.rawConfig?.let { return buildFromRawConfig(it) }
         return buildFromParsedProfile(profile)
     }
@@ -41,7 +43,7 @@ object XrayConfigBuilder {
      * (роутинг, правила, балансировщики сохраняются). Подменяем только
      * inbounds на локальный SOCKS и включаем статистику, если её нет.
      */
-    private fun buildFromRawConfig(raw: String): String {
+    private fun buildFromRawConfig(raw: String): JsonObject {
         val original = json.parseToJsonElement(raw).jsonObject
         val merged = buildJsonObject {
             for ((key, value) in original) {
@@ -62,7 +64,7 @@ object XrayConfigBuilder {
                 putJsonObject("log") { put("loglevel", "warning") }
             }
         }
-        return json.encodeToString(JsonObject.serializer(), merged)
+        return merged
     }
 
     /**
@@ -102,24 +104,6 @@ object XrayConfigBuilder {
         return JsonObject(routingObject + ("rules" to JsonArray(patched)))
     }
 
-    /** Теги прокси-аутбаундов конфига — для опроса статистики трафика. */
-    fun statsTags(profile: ProxyProfile): List<String> {
-        val raw = profile.rawConfig ?: return listOf("proxy")
-        return try {
-            val outbounds = json.parseToJsonElement(raw).jsonObject["outbounds"]
-                ?: return listOf("proxy")
-            val skip = setOf("freedom", "blackhole", "dns", "loopback")
-            (outbounds as? kotlinx.serialization.json.JsonArray)
-                ?.mapNotNull { it as? JsonObject }
-                ?.filter { (it["protocol"] as? kotlinx.serialization.json.JsonPrimitive)?.content !in skip }
-                ?.mapNotNull { (it["tag"] as? kotlinx.serialization.json.JsonPrimitive)?.content }
-                ?.ifEmpty { listOf("proxy") }
-                ?: listOf("proxy")
-        } catch (_: Exception) {
-            listOf("proxy")
-        }
-    }
-
     private fun socksInbound(): JsonObject = buildJsonObject {
         put("tag", SOCKS_TAG)
         put("listen", "127.0.0.1")
@@ -141,7 +125,7 @@ object XrayConfigBuilder {
         }
     }
 
-    private fun buildFromParsedProfile(profile: ProxyProfile): String {
+    private fun buildFromParsedProfile(profile: ProxyProfile): JsonObject {
         val config = buildJsonObject {
             putJsonObject("log") { put("loglevel", "warning") }
             putJsonObject("stats") { }
@@ -197,7 +181,7 @@ object XrayConfigBuilder {
                 }
             }
         }
-        return json.encodeToString(JsonObject.serializer(), config)
+        return config
     }
 
     private fun buildOutbound(p: ProxyProfile): JsonObject = buildJsonObject {

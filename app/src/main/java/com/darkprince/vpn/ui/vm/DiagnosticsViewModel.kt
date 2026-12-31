@@ -316,22 +316,18 @@ class DiagnosticsViewModel : ViewModel() {
             return
         }
 
+        val method = ServiceLocator.prefs.pingMethodFlow.first()
         val ms = withContext(Dispatchers.IO) {
-            runCatching { ServerPing.measure(ServiceLocator.appContext, profile) }.getOrDefault(-1L)
+            runCatching { ServerPing.measure(ServiceLocator.appContext, profile, method) }.getOrDefault(-1L)
         }
 
         add(
-            if (ms < 0) {
-                Check(
-                    "Сервер «${profile.name}»",
-                    CheckResult.FAIL,
-                    "Не отвечает",
-                    "Выбранный узел не отвечает. Выберите другой в списке серверов — " +
-                        "или подключитесь, приложение само возьмёт живой, если " +
-                        "включён запасной сервер.",
-                )
-            } else {
-                Check("Сервер «${profile.name}»", CheckResult.OK, "$ms мс")
+            when (ms) {
+                -2L -> Check("Сервер «${profile.name}»", CheckResult.SKIPPED,
+                    "${method.title} недоступен", "Выберите HTTP GET в настройках проверки серверов.")
+                -1L -> Check("Сервер «${profile.name}»", CheckResult.FAIL,
+                    "${method.title} · нет ответа", method.hint)
+                else -> Check("Сервер «${profile.name}»", CheckResult.OK, "${method.title} · $ms мс")
             }
         )
     }

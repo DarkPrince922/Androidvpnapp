@@ -5,7 +5,10 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,14 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-/**
- * Выбор темы: карточки-образцы, по одной на тему.
- *
- * Названий недостаточно — «Индиго» и «Графит» ни о чём не говорят, пока не
- * увидишь. Поэтому каждая карточка нарисована своими же цветами: фон темы,
- * на нём кружки акцентов и полоски вместо текста. Человек выбирает глазами,
- * а не читает список.
- */
+/** Миниатюры используют реальные цвета выбранной темы. */
 @Composable
 fun ThemePicker(
     selectedId: String,
@@ -48,11 +44,11 @@ fun ThemePicker(
 ) {
     androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
         val columns = when {
-            maxWidth >= 390.dp -> 5
-            maxWidth >= 222.dp -> 3
+            maxWidth >= (508 * LocalDensity.current.fontScale).dp -> 6
+            maxWidth >= (222 * LocalDensity.current.fontScale).dp -> 3
             else -> 2
         }
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             AppPalettes.chunked(columns).forEach { group ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     group.forEach { palette ->
@@ -88,57 +84,21 @@ private fun ThemeSwatch(
     )
 
     Column(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier.clip(RoundedCornerShape(14.dp)).selectable(selected, role = Role.RadioButton, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp)
+                .height(50.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(palette.background)
                 .border(borderWidth, borderColor, RoundedCornerShape(14.dp)),
         ) {
-            // мини-версия экрана: два акцентных пятна и строки-заглушки
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 8.dp, top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box(
-                    Modifier
-                        .size(12.dp)
-                        .clip(CircleShape)
-                        .background(palette.scheme.primary),
-                )
-                Box(
-                    Modifier
-                        .size(12.dp)
-                        .clip(CircleShape)
-                        .background(palette.scheme.secondary),
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 8.dp, bottom = 8.dp, end = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(palette.scheme.onSurface.copy(alpha = 0.75f)),
-                )
-                Box(
-                    Modifier
-                        .fillMaxWidth(0.6f)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(palette.scheme.onSurfaceVariant.copy(alpha = 0.6f)),
-                )
+            if (palette == AlpinePalette) {
+                AlpineScene(Modifier.matchParentSize(), winter = false)
+            } else {
+                PulseRibbon(Modifier.matchParentSize(), palette)
             }
             if (selected) {
                 Box(
@@ -166,7 +126,6 @@ private fun ThemeSwatch(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            maxLines = 1,
         )
     }
 }

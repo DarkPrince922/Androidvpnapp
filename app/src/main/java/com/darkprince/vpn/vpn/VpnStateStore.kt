@@ -18,6 +18,7 @@ object VpnStateStore {
 
     private val _stats = MutableStateFlow(TrafficStats())
     val stats: StateFlow<TrafficStats> = _stats
+    internal val statsReaders = _stats.subscriptionCount
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError

@@ -79,17 +79,21 @@ fun Modifier.glass(shape: Shape = RoundedCornerShape(28.dp)): Modifier {
  * 1,5, на крупном диске подключения — 1,2.
  */
 enum class AquaIcon(val d: String) {
-    Home("M4 11l8-7 8 7M6 10v9h12v-9"),
+    Home("M3 10 12 2l9 8v9a2 2 0 0 1-2 2h-4v-8H9v8H5a2 2 0 0 1-2-2Z"),
     Servers(
         "M6 4H18a2 2 0 0 1 2 2V8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" +
             "M6 14H18a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V16a2 2 0 0 1 2-2Z" +
             "M8 7h.01M8 17h.01"
     ),
+    Plans("M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"),
+    Tune("M3 5h4m4 0h10M3 12h10m4 0h4M3 19h5m4 0h9M7 5a2 2 0 1 1 4 0a2 2 0 1 1-4 0M13 12a2 2 0 1 1 4 0a2 2 0 1 1-4 0M8 19a2 2 0 1 1 4 0a2 2 0 1 1-4 0"),
+    Date("M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2M3 10h18M8 3v4M16 3v4"),
+    Star("M12 2l3 6.6 7 .9-5.2 5 .9 7-5.7-3.3-6 3.3 1-7-5-5 7-.9Z"),
     Cart("M4 5h2l2 11h10l2-8H7M8.5 19.5a1 1 0 1 0 2 0a1 1 0 1 0-2 0M16 19.5a1 1 0 1 0 2 0a1 1 0 1 0-2 0"),
     Wallet("M6 6H18a3 3 0 0 1 3 3V16a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3ZM16 12.5h2M3 10h18"),
     Gear(
-        "M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 3v3M12 18v3M3 12h3M18 12h3" +
-            "M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"
+        "M10 2h4l.6 2.4 2 .9 2.2-1.1 2.6 3.7-1.6 1.8.2 2.3 2 1.6-1.4 4.1-2.6-.1-1.6 1.4-.2 2.5-4.2.9-1.4-2.1-2.2-.5-2.1 1.2-3-3.1.9-2.4-.9-2-2.4-.8.5-4.3 2.4-.4L5 6.3l-.2-2.1L8 3l1.2 1z" +
+            "M8.5 12a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0"
     ),
     Shield("M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"),
     ShieldCheck("M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2.2 2.2L15.5 10"),
@@ -169,7 +173,10 @@ fun AquaNavBar(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    Row(modifier.fillMaxWidth().background(LocalPalette.current.panel)
+    val panel = LocalPalette.current.panel
+    Row(modifier.fillMaxWidth().background(panel).drawBehind {
+        drawLine(scheme.onSurface.copy(alpha = .09f), Offset.Zero, Offset(size.width, 0f), 1.dp.toPx())
+    }
         .navigationBarsPadding().height(BottomBarHeight)) {
         items.forEachIndexed { index, item ->
             val selected = index == selectedIndex
@@ -180,9 +187,14 @@ fun AquaNavBar(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                val icon = if (connected && item.icon == AquaIcon.Home) AquaIcon.ShieldCheck else item.icon
-                AquaIconView(icon, color, size = 22.dp, stroke = if (selected) 2f else 1.6f)
-                Text(item.label, color = color, fontSize = 11.sp,
+                val icon = when {
+                    item.icon == AquaIcon.Cart -> AquaIcon.Plans
+                    connected && item.icon == AquaIcon.Home && LocalPalette.current != PulsePalette -> AquaIcon.ShieldCheck
+                    else -> item.icon
+                }
+                AquaIconView(icon, color, size = 22.dp, stroke = if (selected) 2f else 1.65f)
+                Spacer(Modifier.height(3.dp))
+                Text(item.label, color = color, fontSize = 11.sp, lineHeight = 14.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

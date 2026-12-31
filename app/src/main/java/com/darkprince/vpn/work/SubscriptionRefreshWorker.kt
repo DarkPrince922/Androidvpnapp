@@ -36,17 +36,22 @@ class SubscriptionRefreshWorker(
         val hasSharedSubscription = ServiceLocator.prefs.cachedGuestSubUrl != null
         if (!hasAccount && !hasSharedSubscription) return Result.success()
         val repo = ServiceLocator.subscriptionRepository
+        val owner = ServiceLocator.prefs.sessionId
+        val list = repo.subscriptions().orEmpty()
         val fresh = try {
-            val (_, userInfo) = repo.fetchServers(forceRefresh = true)
-            // держим в актуальном состоянии и остальные подписки пользователя
-            repo.prefetchAllSubscriptions()
+            val selected = ServiceLocator.prefs.selectedSubscriptionFlow.first()
+            val (_, userInfo) = repo.fetchServers(list = list, owner = owner)
+            repo.prefetchOtherSubscriptions(list, selected, owner)
             userInfo
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
         }
+        if (owner != ServiceLocator.prefs.sessionId) return Result.success()
         // Напоминания — даже если серверы скачать не удалось: срок знает
         // кабинет, и истекающая подписка — как раз частая причина отказа.
-        runCatching { ExpiryNotifier(applicationContext).check(fresh ?: repo.cachedServers()?.second) }
+        runCatching { ExpiryNotifier(applicationContext).check(list, if (hasAccount) null else fresh ?: repo.cachedServers()?.second) }
         runCatching { checkTicketNotifications() }
         // Не скачали — просто ждём следующего часа. Повтор с нарастающей
         // паузой будил телефон лишний раз, а у человека без подписки (или с

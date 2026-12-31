@@ -12,30 +12,23 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.darkprince.vpn.R
 import com.darkprince.vpn.core.model.ProxyProfile
 import com.darkprince.vpn.data.log.AppLog
 import com.darkprince.vpn.core.xray.XrayConfigBuilder
+import com.darkprince.vpn.core.xray.ProbeConfig
+import com.darkprince.vpn.core.model.PingMethod
 import com.darkprince.vpn.di.ServiceLocator
 import com.darkprince.vpn.ui.MainActivity
-import java.net.InetSocketAddress
-import java.net.Proxy
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runBlocking
@@ -65,12 +58,6 @@ class XVpnService : VpnService() {
         private const val RETRY_MAX_MS = 120_000L
         private const val MAX_FAILOVER = 3
         private const val TUN_ADDRESS_V6 = "fd66:6470:7276::1"
-        /** Отвечает пустым 204 и есть почти везде; его же меряет пинг. */
-        private val PROBE_URLS = listOf(
-            "https://www.gstatic.com/generate_204",
-            "https://cp.cloudflare.com/generate_204",
-        )
-        private const val PROBE_TIMEOUT_S = 6L
         private const val UNKNOWN_PING = 10_000L
         private const val DEAD_PING = 100_000L
 
@@ -318,9 +305,9 @@ class XVpnService : VpnService() {
             CoreEnv.ensure(this)
 
             // 1. Запускаем ядро Xray с SOCKS-инбаундом
-            val config = XrayConfigBuilder.build(profile)
+            val config = ProbeConfig.connection(profile)
             val controller = Libv2ray.newCoreController(coreCallback)
-            controller.startLoop(config, -1)
+            controller.startLoop(config.json, -1)
             coreController = controller
 
             // 2. Поднимаем TUN-интерфейс
@@ -377,9 +364,8 @@ class XVpnService : VpnService() {
             ServiceLocator.apiClient.onNetworkChanged()
             watchNetwork()
             updateNotification()
-            startStatsLoop(profile)
-            // первый замер задержки сразу после подключения
-            scope.launch { measurePing() }
+            ServerPing.setActive(profile, config.probePort)
+            startStatsLoop(config.statsTags)
             verifyInBackground(profile, controller)
         } catch (e: Throwable) {
             AppLog.write("подключиться не удалось: ${e.javaClass.simpleName}: ${e.message}")
@@ -425,10 +411,17 @@ class XVpnService : VpnService() {
     private fun verifyInBackground(profile: ProxyProfile, controller: CoreController) {
         verifyJob?.cancel()
         verifyJob = scope.launch {
-            val works = internetWorks()
+            val method = ServiceLocator.prefs.pingMethodFlow.first()
+            val network = ServerPing.physicalNetwork(this@XVpnService)
+            if (!method.http) launch { measurePing() }
+            val delay = ServerPing.throughTunnel(this@XVpnService, profile, if (method.http) method else PingMethod.GET)
             vpnMutex.withLock {
-                if (coreController !== controller) return@withLock
-                if (works) {
+                if (coreController !== controller || network != ServerPing.physicalNetwork(this@XVpnService)) return@withLock
+                if (method.http && ServiceLocator.prefs.pingMethodFlow.first() == method) {
+                    lastPingMs = delay
+                    updateNotification()
+                }
+                if (delay > 0) {
                     tried.clear()
                     return@withLock
                 }
@@ -451,54 +444,14 @@ class XVpnService : VpnService() {
     }
 
     /**
-     * Ходит ли через запущенное ядро трафик на самом деле.
-     *
-     * Запрос идёт в SOCKS-вход ядра, то есть тем же путём, что и весь
-     * трафик телефона, до того же сервера. Приложение исключено из
-     * собственного туннеля, поэтому петли тут нет.
-     *
-     * Два разных адреса: правила маршрутизации из подписки могут пустить
-     * один из них мимо прокси или заблокировать, и тогда «нет связи» было бы
-     * ложным — а за ним последовал бы ненужный переход на другой сервер.
-     * Спрашиваем оба сразу и берём первый удачный ответ: подряд они в худшем
-     * случае ждали бы вдвое дольше.
-     */
-    private suspend fun internetWorks(): Boolean = coroutineScope {
-        val client = OkHttpClient.Builder()
-            .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", XrayConfigBuilder.SOCKS_PORT)))
-            .callTimeout(PROBE_TIMEOUT_S, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(false)
-            .build()
-        val calls = PROBE_URLS.map { client.newCall(Request.Builder().url(it).build()) }
-        val pending: MutableList<Deferred<Boolean>> = calls.map { call ->
-            async(Dispatchers.IO) {
-                runCatching { call.execute().use { it.code in 200..399 } }.getOrDefault(false)
-            }
-        }.toMutableList()
-
-        var ok = false
-        while (!ok && pending.isNotEmpty()) {
-            val (finished, answer) = select<Pair<Deferred<Boolean>, Boolean>> {
-                pending.forEach { deferred -> deferred.onAwait { value -> deferred to value } }
-            }
-            pending.remove(finished)
-            ok = answer
-        }
-        // Оставшийся запрос обрываем сами: иначе пришлось бы дожидаться его
-        // до конца, и выигрыш от первого ответа пропал бы.
-        calls.forEach { it.cancel() }
-        if (!ok) AppLog.write("проверка связи: ни один адрес не ответил")
-        ok
-    }
-
-    /**
      * Есть ли интернет у самой сети под туннелем. Система помечает сеть
      * проверенной, когда сама достучалась до интернета. Если не пометила —
      * виноват Wi-Fi или оператор, и перебирать серверы бессмысленно.
      */
     private fun physicalNetworkOnline(): Boolean {
         val manager = getSystemService(ConnectivityManager::class.java) ?: return true
-        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+        val network = ServerPing.physicalNetwork(this) ?: return false
+        val caps = manager.getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
@@ -527,12 +480,12 @@ class XVpnService : VpnService() {
         }.getOrNull().orEmpty()
         if (servers.size < 2) return null
 
-        val pings = runCatching { ServiceLocator.prefs.pingsBlocking() }.getOrDefault(emptyMap())
+        val pings = runCatching { ServiceLocator.prefs.pingsBlocking(servers, ServerPing.physicalNetwork(this)?.networkHandle) }.getOrDefault(emptyMap())
         return servers
             .filter { it.key !in tried }
             .minByOrNull { profile ->
                 when (val ms = pings[profile.key]) {
-                    null -> UNKNOWN_PING     // не мерили — после измеренных живых
+                    null, -2L -> UNKNOWN_PING // не мерили или метод недоступен
                     -1L -> DEAD_PING         // мёртв по последнему замеру
                     else -> ms
                 }
@@ -668,14 +621,16 @@ class XVpnService : VpnService() {
         null
     }
 
-    private fun startStatsLoop(profile: ProxyProfile) {
+    private fun startStatsLoop(tags: Set<String>) {
         statsJob?.cancel()
-        val tags = XrayConfigBuilder.statsTags(profile)
+        val controller = coreController ?: return
         statsJob = scope.launch {
             var up = 0L
             var down = 0L
             while (isActive) {
-                val controller = coreController ?: break
+                // Xray накапливает счётчики до чтения. Без подписчиков будить телефон незачем.
+                VpnStateStore.statsReaders.first { it > 0 }
+                if (controller !== coreController) break
                 try {
                     // Библиотека отдаёт все счётчики исходящего трафика одной
                     // строкой «тег,направление,значение;…» и обнуляет их при
@@ -694,7 +649,7 @@ class XVpnService : VpnService() {
                             "downlink" -> down += value
                         }
                     }
-                    VpnStateStore.setStats(TrafficStats(uplinkBytes = up, downlinkBytes = down))
+                    if (isActive && controller === coreController) VpnStateStore.setStats(TrafficStats(uplinkBytes = up, downlinkBytes = down))
                 } catch (_: Exception) {
                 }
                 delay(2000)
@@ -763,6 +718,7 @@ class XVpnService : VpnService() {
         statsJob = null
         verifyJob?.cancel()
         verifyJob = null
+        ServerPing.setActive(null)
         if (coreController == null && tunFd == null) return
         try {
             TProxyService.TProxyStopService()
@@ -832,15 +788,13 @@ class XVpnService : VpnService() {
      */
     private fun buildNotification(profileName: String): Notification {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    getString(R.string.notification_channel_vpn),
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply { setShowBadge(false) }
-            )
-        }
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.notification_channel_vpn),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply { setShowBadge(false) }
+        )
         val contentIntent = PendingIntent.getActivity(
             this,
             0,
@@ -863,7 +817,8 @@ class XVpnService : VpnService() {
         val text = when (val ping = lastPingMs) {
             null -> "Подключено"
             in 0..Long.MAX_VALUE -> "Пинг: $ping мс"
-            else -> "Сервер не отвечает"
+            -2L -> "Способ проверки недоступен"
+            else -> "Нет ответа на проверку"
         }
 
         return Notification.Builder(this, CHANNEL_ID)
@@ -897,6 +852,8 @@ class XVpnService : VpnService() {
 
     /** Замер задержки текущего сервера — по кнопке в уведомлении. */
     private suspend fun measurePing() {
+        val current = coreController ?: return
+        val network = ServerPing.physicalNetwork(this)
         val profileJson = try {
             File(filesDir, PROFILE_FILE).readText()
         } catch (_: Exception) {
@@ -907,7 +864,11 @@ class XVpnService : VpnService() {
         } catch (_: Exception) {
             return
         }
-        lastPingMs = ServerPing.measure(this, profile)
+        val method = ServiceLocator.prefs.pingMethodFlow.first()
+        val ms = ServerPing.measure(this, profile, method)
+        if (current !== coreController || network != ServerPing.physicalNetwork(this) ||
+            ServiceLocator.prefs.pingMethodFlow.first() != method) return
+        lastPingMs = ms
         updateNotification()
     }
 }

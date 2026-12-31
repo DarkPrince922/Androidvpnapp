@@ -20,7 +20,7 @@ import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.QrCode2
@@ -45,12 +45,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.darkprince.vpn.data.api.dto.UserDto
+import com.darkprince.vpn.core.model.PingMethod
 import com.darkprince.vpn.data.prefs.AppPrefs
 import com.darkprince.vpn.ui.theme.AppPalette
-import com.darkprince.vpn.ui.theme.GroupCard
-import com.darkprince.vpn.ui.theme.RowDivider
-import com.darkprince.vpn.ui.theme.SectionHeader
-import com.darkprince.vpn.ui.theme.SettingsRow
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.darkprince.vpn.ui.theme.AquaIcon
+import com.darkprince.vpn.ui.theme.AquaIconView
+import com.darkprince.vpn.ui.theme.PulseTitle
+import com.darkprince.vpn.ui.theme.PulseSection
+import com.darkprince.vpn.ui.theme.PulseGroup
+import com.darkprince.vpn.ui.theme.UnreadBadge
+import com.darkprince.vpn.ui.theme.ink
 import com.darkprince.vpn.ui.theme.ThemePicker
 
 @Composable
@@ -63,6 +81,8 @@ fun SettingsScreen(
     onOpenPromo: () -> Unit,
     onOpenDocs: () -> Unit,
     onOpenApps: () -> Unit,
+    pingMethod: PingMethod,
+    onSelectPingMethod: (PingMethod) -> Unit,
     autoConnectMode: String,
     onSelectAutoConnect: (String) -> Unit,
     failover: Boolean,
@@ -83,6 +103,8 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     selectedThemeId: String,
     onSelectTheme: (AppPalette) -> Unit,
+    winter: Boolean = true,
+    onWinterChange: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -90,39 +112,35 @@ fun SettingsScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp),
     ) {
-        Column(Modifier.padding(start = 4.dp, top = 12.dp)) {
-            Text("Ещё", style = MaterialTheme.typography.displaySmall)
-            Text(
-                "Аккаунт, помощь, оформление и подключение",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        Spacer(Modifier.height(20.dp))
-
-        // --- Аккаунт ---
-        SectionHeader("Аккаунт")
-        GroupCard {
-            val identity = when {
-                guestMode -> "Гостевой доступ по подписке"
-                else -> user?.email
-                    ?: user?.username?.let { "@$it" }
-                    ?: user?.telegramId?.let { "Telegram ID: $it" }
-                    ?: "—"
+        PulseTitle("Ещё")
+        Spacer(Modifier.height(10.dp))
+        PulseGroup {
+            val identity = user?.email ?: user?.username?.let { "@$it" }
+                ?: user?.telegramId?.let { "Telegram ID $it" }
+            val name = user?.firstName?.trim()?.takeIf { it.isNotEmpty() }
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                val accent = MaterialTheme.colorScheme.primary
+                Box(Modifier.size(46.dp).clip(CircleShape).background(accent.copy(alpha = .14f)),
+                    contentAlignment = Alignment.Center) {
+                    if (guestMode || name == null || !name.first().isLetter()) {
+                        Icon(Icons.Outlined.VerifiedUser, null, tint = accent)
+                    } else {
+                        Text(name.first().uppercase(), fontSize = 21.sp,
+                            fontWeight = FontWeight.SemiBold, color = accent)
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (guestMode) "Гостевой доступ" else name ?: "Мой аккаунт",
+                        fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.4).sp)
+                    val hint = if (guestMode) "Подпиской управляет владелец" else identity
+                    hint?.let { Text(it, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    if (usingSharedSubscription && !guestMode) Text(
+                        "Сейчас подключена чужая подписка. После покупки включится ваша.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-            val hint = when {
-                guestMode -> "Оплата и управление подпиской — у владельца"
-                usingSharedSubscription ->
-                    "Работает чужая подписка. Купите свою — переключится сама"
-                else -> user?.firstName
-            }
-            SettingsRow(
-                icon = Icons.Outlined.VerifiedUser,
-                title = identity,
-                subtitle = hint,
-                showChevron = false,
-            )
 
             // Почта — для входа без Telegram. Привязать можно, только если её
             // ещё нет; есть, но не подтверждена — напоминаем про письмо.
@@ -131,7 +149,7 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Outlined.Email,
                     title = "Привязать почту",
-                    subtitle = "Чтобы входить и без Telegram",
+                    subtitle = "Для входа без Telegram",
                     onClick = onLinkEmail,
                 )
             } else if (!guestMode && user?.email != null && user.emailVerified == false) {
@@ -157,15 +175,27 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(24.dp))
 
+        PulseSection("Оформление", Modifier.padding(bottom = 12.dp))
+        ThemePicker(selectedId = selectedThemeId, onSelect = onSelectTheme)
+        Spacer(Modifier.height(10.dp))
+        SettingsRow(
+            icon = Icons.Outlined.CardGiftcard,
+            title = "Новый год",
+            subtitle = "Снег и ёлка на главной",
+            checked = winter,
+            onClick = { onWinterChange(!winter) },
+        )
+        Spacer(Modifier.height(16.dp))
+
         // --- Помощь ---
-        SectionHeader("Помощь")
-        GroupCard {
+        PulseSection("Помощь", Modifier.padding(bottom = 10.dp))
+        PulseGroup {
             // Стоит перед поддержкой намеренно: половина обращений — это то,
             // что человек может выяснить сам за пять секунд.
             SettingsRow(
                 icon = Icons.Outlined.Troubleshoot,
-                title = "Почему не работает",
-                subtitle = "Проверить подписку, трафик, устройства и сервер",
+                title = "Диагностика",
+                subtitle = "Подписка, трафик и сеть",
                 onClick = onOpenDiagnostics,
             )
 
@@ -174,12 +204,7 @@ fun SettingsScreen(
             SettingsRow(
                 icon = Icons.Outlined.SupportAgent,
                 title = "Техподдержка",
-                subtitle = when {
-                    supportUnreadCount > 0 -> "Новых ответов: $supportUnreadCount"
-                    guestMode -> "Написать нам в Telegram"
-                    else -> "Обращения и переписка с поддержкой"
-                },
-                tint = if (supportUnreadCount > 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                subtitle = if (guestMode) "Написать в Telegram" else null,
                 badge = supportUnreadCount,
                 onClick = onOpenSupport,
             )
@@ -191,16 +216,6 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Outlined.Campaign,
                     title = "Новости",
-                    subtitle = if (newsUnreadCount > 0) {
-                        "Новых: $newsUnreadCount"
-                    } else {
-                        "Обновления, работы на серверах, акции"
-                    },
-                    tint = if (newsUnreadCount > 0) {
-                        MaterialTheme.colorScheme.secondary
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
                     badge = newsUnreadCount,
                     onClick = onOpenNews,
                 )
@@ -208,7 +223,6 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Outlined.Description,
                     title = "Вопросы и документы",
-                    subtitle = "Частые вопросы, правила, оферта, конфиденциальность",
                     onClick = onOpenDocs,
                 )
             }
@@ -216,36 +230,53 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(24.dp))
 
-        // --- Оформление ---
-        SectionHeader("Оформление")
-        GroupCard {
-            Column(Modifier.padding(16.dp)) {
-                Text(
-                    "Тема",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "Меняется сразу, перезапускать не нужно",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(14.dp))
-                ThemePicker(selectedId = selectedThemeId, onSelect = onSelectTheme)
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
-
         // --- Подключение ---
-        SectionHeader("Подключение")
-        GroupCard {
+        PulseSection("Подключение", Modifier.padding(bottom = 10.dp))
+        PulseGroup {
             SettingsRow(
                 icon = Icons.Outlined.Apps,
                 title = "Приложения через VPN",
                 subtitle = "Какие идут через VPN, а какие в обход",
                 onClick = onOpenApps,
             )
+
+            RowDivider()
+
+            var pingOpen by remember { mutableStateOf(false) }
+            SettingsRow(
+                icon = Icons.Outlined.Troubleshoot,
+                title = "Проверка серверов",
+                subtitle = pingMethod.title,
+                onClick = { pingOpen = true },
+            )
+            if (pingOpen) {
+                AlertDialog(
+                    onDismissRequest = { pingOpen = false },
+                    title = { Text("Проверка серверов") },
+                    text = {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            PingMethod.entries.forEach { method ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        onSelectPingMethod(method)
+                                        pingOpen = false
+                                    }.padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = method == pingMethod, onClick = null)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column {
+                                        Text(method.title, style = MaterialTheme.typography.titleSmall)
+                                        Text(method.hint, style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { pingOpen = false }) { Text("Закрыть") } },
+                )
+            }
 
             RowDivider()
 
@@ -277,11 +308,8 @@ fun SettingsScreen(
                 } else {
                     "Подключаемся только к выбранному серверу"
                 },
-                showChevron = false,
+                checked = failover,
                 onClick = { onToggleFailover(!failover) },
-                trailing = {
-                    Switch(checked = failover, onCheckedChange = onToggleFailover)
-                },
             )
 
             RowDivider()
@@ -294,11 +322,8 @@ fun SettingsScreen(
                 } else {
                     "Сейчас при обрыве трафик идёт напрямую"
                 },
-                showChevron = false,
+                checked = killSwitch,
                 onClick = { onToggleKillSwitch(!killSwitch) },
-                trailing = {
-                    Switch(checked = killSwitch, onCheckedChange = onToggleKillSwitch)
-                },
             )
 
             if (killSwitch) {
@@ -317,8 +342,8 @@ fun SettingsScreen(
             Spacer(Modifier.height(24.dp))
 
             // --- Подписка ---
-            SectionHeader("Подписка")
-            GroupCard {
+            PulseSection("Подписка", Modifier.padding(bottom = 10.dp))
+            PulseGroup {
                 SettingsRow(
                     icon = Icons.Outlined.Devices,
                     title = "Подключённые устройства",
@@ -362,7 +387,7 @@ fun SettingsScreen(
         Spacer(Modifier.height(24.dp))
 
         // --- Выход ---
-        GroupCard {
+        PulseGroup {
             if (!guestMode && usingSharedSubscription) {
                 SettingsRow(
                     icon = Icons.Outlined.QrCode2,
@@ -374,7 +399,7 @@ fun SettingsScreen(
                 RowDivider()
             }
             SettingsRow(
-                icon = Icons.Outlined.Logout,
+                icon = Icons.AutoMirrored.Outlined.Logout,
                 title = if (guestMode) "Отключить гостевой доступ" else "Выйти из аккаунта",
                 tint = MaterialTheme.colorScheme.error,
                 showChevron = false,
@@ -442,4 +467,50 @@ private fun AutoConnectDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
     )
+}
+
+
+@Composable
+private fun RowDivider() {
+    HorizontalDivider(Modifier.padding(start = 52.dp), color = ink(.085f))
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    badge: Int = 0,
+    showChevron: Boolean = true,
+    checked: Boolean? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    val action = when {
+        onClick == null -> Modifier
+        checked != null -> Modifier.toggleable(checked, role = Role.Switch) { onClick() }
+        else -> Modifier.clickable(role = Role.Button, onClick = onClick)
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).then(action)
+        .padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(15.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 15.5.sp, lineHeight = 21.sp, letterSpacing = (-.22).sp,
+                fontWeight = FontWeight.Medium,
+                color = if (tint == MaterialTheme.colorScheme.error) tint else MaterialTheme.colorScheme.onSurface)
+            subtitle?.let {
+                Text(it, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (badge > 0) UnreadBadge(badge)
+        if (checked != null) {
+            Spacer(Modifier.width(8.dp))
+            Switch(checked = checked, onCheckedChange = null)
+        } else if (showChevron && onClick != null) {
+            Spacer(Modifier.width(6.dp))
+            AquaIconView(AquaIcon.Chevron, MaterialTheme.colorScheme.onSurfaceVariant, size = 17.dp)
+        }
+    }
 }

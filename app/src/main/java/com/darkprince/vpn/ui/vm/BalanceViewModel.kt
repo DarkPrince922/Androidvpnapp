@@ -39,14 +39,24 @@ data class BalanceUiState(
 
 private val BALANCE_EVENTS = setOf("balance.topup", "balance.change", "payment.received")
 
-class BalanceViewModel : ViewModel() {
+interface BalancePresenter {
+    val state: StateFlow<BalanceUiState>
+    fun topup(amountRubles: Long, method: PaymentMethodDto, option: String? = null)
+    fun cancelPendingPurchase()
+    fun onScreenResumed()
+    fun activatePromo(code: String, subscriptionId: Long? = null)
+    fun dismissPromoChoice()
+    fun checkPending()
+}
+
+class BalanceViewModel : ViewModel(), BalancePresenter {
     private val repo = ServiceLocator.balanceRepository
 
     private val _state = MutableStateFlow(BalanceUiState())
-    val state: StateFlow<BalanceUiState> = _state
+    override val state: StateFlow<BalanceUiState> = _state
 
     init {
-        refresh()
+        // Первую загрузку запускает экран при ON_RESUME.
         // Деньги зачислены — сокет кабинета говорит об этом сразу. Опрос
         // после оплаты остаётся: он нужен, если сокет не поднялся.
         // связь вернулась после неудачной загрузки — пробуем снова сами
@@ -67,6 +77,7 @@ class BalanceViewModel : ViewModel() {
     }
 
     fun refresh() {
+        if (_state.value.loading) return
         val owner = ServiceLocator.prefs.sessionId ?: return
         _state.value = _state.value.copy(loading = true, error = null)
         viewModelScope.launch {
@@ -90,13 +101,15 @@ class BalanceViewModel : ViewModel() {
                     pendingPurchase = pending,
                 )
                 if (pending != null && kopeks != null) completePurchase(pending, kopeks)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(loading = false, error = e.userMessage())
+                _state.value = _state.value.copy(loading = false, completingPurchase = false, error = e.userMessage())
             }
         }
     }
 
-    fun topup(amountRubles: Long, method: PaymentMethodDto, option: String? = null) {
+    override fun topup(amountRubles: Long, method: PaymentMethodDto, option: String?) {
         if (amountRubles <= 0) {
             _state.value = _state.value.copy(error = "Введите сумму")
             return
@@ -148,20 +161,24 @@ class BalanceViewModel : ViewModel() {
         } catch (_: Exception) {
             null
         }
-        if (current == null) {
-            // не знаем, что с подписками, — платить вслепую нельзя
-            _state.value = _state.value.copy(completingPurchase = false)
-            return
-        }
+        val unchanged = current != null && pending.canRetry(current)
+        val quote = if (unchanged) pending.currentQuote() else null
         if (!purchases.consume(pending)) {
             _state.value = _state.value.copy(completingPurchase = false, pendingPurchase = null)
             return
         }
-        if (pending.alreadyDone(current)) {
+        val reason = when {
+            current == null -> "Не удалось проверить подписку"
+            !unchanged -> "Подписка изменилась. Проверьте срок и историю операций"
+            quote == null -> "Не удалось подтвердить стоимость"
+            !pending.acceptsPrice(quote) -> "Цена изменилась с ${com.darkprince.vpn.ui.screens.formatKopeks(pending.priceKopeks)} " +
+                "до ${com.darkprince.vpn.ui.screens.formatKopeks(quote)}"
+            else -> null
+        }
+        if (reason != null) {
             _state.value = _state.value.copy(
-                completingPurchase = false,
-                pendingPurchase = null,
-                info = "Готово: «${pending.title}» уже оплачено",
+                completingPurchase = false, pendingPurchase = null,
+                error = "$reason. Автооплата отменена. Проверьте заказ в разделе «Тарифы».",
             )
             return
         }
@@ -203,7 +220,7 @@ class BalanceViewModel : ViewModel() {
     }
 
     /** Человек передумал: пополнение останется просто пополнением. */
-    fun cancelPendingPurchase() {
+    override fun cancelPendingPurchase() {
         val pending = _state.value.pendingPurchase ?: return
         viewModelScope.launch {
             ServiceLocator.pendingPurchases.consume(pending)
@@ -253,7 +270,7 @@ class BalanceViewModel : ViewModel() {
     }
 
     /** Вызывается при возвращении на экран — например, из окна оплаты. */
-    fun onScreenResumed() {
+    override fun onScreenResumed() {
         refresh()
         val pending = _state.value.pendingPayment ?: return
         viewModelScope.launch {
@@ -267,12 +284,13 @@ class BalanceViewModel : ViewModel() {
         super.onCleared()
     }
 
-    fun activatePromo(code: String, subscriptionId: Long? = null) {
+    override fun activatePromo(code: String, subscriptionId: Long?) {
         if (code.isBlank()) return
         _state.value = _state.value.copy(error = null, info = null, promoChoice = null)
         viewModelScope.launch {
             when (val result = repo.activatePromocode(code, subscriptionId)) {
                 is com.darkprince.vpn.data.repo.PromoResult.Ok -> {
+                    ServiceLocator.promoRepository.pricesChanged()
                     _state.value = _state.value.copy(info = result.message, promoAccepted = _state.value.promoAccepted + 1)
                     refresh()
                 }
@@ -284,11 +302,11 @@ class BalanceViewModel : ViewModel() {
         }
     }
 
-    fun dismissPromoChoice() {
+    override fun dismissPromoChoice() {
         _state.value = _state.value.copy(promoChoice = null)
     }
 
-    fun checkPending() {
+    override fun checkPending() {
         val pending = _state.value.pendingPayment ?: return
         viewModelScope.launch {
             repo.checkPending(pending.method, pending.paymentId)

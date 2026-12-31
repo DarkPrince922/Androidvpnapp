@@ -5,16 +5,26 @@ import com.darkprince.vpn.ui.theme.ServiceDownBanner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.foundation.verticalScroll
+import com.darkprince.vpn.ui.theme.PulseAction
+import com.darkprince.vpn.ui.theme.PulseTitle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.remember
 import com.darkprince.vpn.ui.theme.LocalBottomInset
 import com.darkprince.vpn.ui.theme.LocalNavHidden
@@ -28,16 +38,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -54,7 +60,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,13 +70,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkprince.vpn.data.api.dto.TransactionDto
 import com.darkprince.vpn.ui.theme.AquaIcon
 import com.darkprince.vpn.ui.theme.AquaIconView
-import com.darkprince.vpn.ui.theme.BrandColors
-import com.darkprince.vpn.ui.theme.glass
+import com.darkprince.vpn.ui.theme.PulseStatus
 import com.darkprince.vpn.ui.theme.ink
-import com.darkprince.vpn.ui.theme.GroupCard
+import com.darkprince.vpn.ui.theme.PulseGroup
 import com.darkprince.vpn.ui.theme.RowDivider
-import com.darkprince.vpn.ui.theme.SectionHeader
-import com.darkprince.vpn.ui.vm.BalanceViewModel
+import com.darkprince.vpn.ui.theme.PulseSection
+import com.darkprince.vpn.ui.vm.BalancePresenter
 import java.util.Locale
 import kotlin.math.abs
 
@@ -105,11 +109,12 @@ private fun formatAmount(rubles: Long): String = String.format(Locale("ru"), "%,
 private fun StepButton(symbol: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .background(ink(0.05f))
             .border(1.dp, ink(0.12f), CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .semantics { contentDescription = if (symbol == "+") "Увеличить сумму" else "Уменьшить сумму" }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -143,7 +148,7 @@ private fun AmountKeypad(
     }
     androidx.activity.compose.BackHandler(onBack = onDismiss)
 
-    var fresh by remember { mutableStateOf(true) }
+    var fresh by rememberSaveable { mutableStateOf(true) }
     fun press(digits: String) {
         val base = if (fresh) "" else amount
         val next = (base + digits).trimStart('0')
@@ -167,13 +172,14 @@ private fun AmountKeypad(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
-                .background(LocalPalette.current.background.copy(alpha = 0.96f))
+                .background(LocalPalette.current.background)
                 .border(
                     1.dp, ink(0.10f),
                     RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
                 )
                 .clickable(enabled = false) {}
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 14.dp),
         ) {
             Box(
@@ -184,12 +190,8 @@ private fun AmountKeypad(
                     .clip(RoundedCornerShape(2.dp))
                     .background(ink(0.2f))
             )
-            Button(
-                onClick = onPay,
-                enabled = canPay,
-                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 12.dp).height(54.dp),
-                shape = RoundedCornerShape(27.dp),
-            ) { Text(payLabel, style = MaterialTheme.typography.labelLarge) }
+            PulseAction(payLabel, canPay, onPay,
+                Modifier.padding(start = 8.dp, end = 8.dp, top = 12.dp))
             Spacer(Modifier.height(10.dp))
             val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"))
             rows.forEach { row ->
@@ -201,7 +203,7 @@ private fun AmountKeypad(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Key(Modifier.weight(1f), plain = true, onClick = { press("00") }) { KeyText("00") }
                 Key(Modifier.weight(1f), onClick = { press("0") }) { KeyText("0") }
-                Key(Modifier.weight(1f), plain = true, onClick = {
+                Key(Modifier.weight(1f).semantics { contentDescription = "Стереть цифру" }, plain = true, onClick = {
                     fresh = false
                     onChange(amount.dropLast(1))
                 }) {
@@ -226,8 +228,8 @@ private fun Key(
 ) {
     Box(
         modifier = modifier
-            .height(58.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .heightIn(min = 58.dp)
+            .clip(RoundedCornerShape(16.dp))
             .background(if (plain) Color.Transparent else ink(0.06f))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -238,7 +240,7 @@ private fun Key(
 private const val HISTORY_PREVIEW = 5
 
 @Composable
-fun BalanceScreen(viewModel: BalanceViewModel) {
+fun BalanceScreen(viewModel: BalancePresenter) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     // возвращаемся из окна оплаты — сразу подтягиваем баланс
@@ -312,342 +314,226 @@ fun BalanceScreen(viewModel: BalanceViewModel) {
     }
 
     Box(Modifier.fillMaxSize()) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item {
-            Column(Modifier.padding(start = 4.dp, top = 12.dp)) {
-                Text("Баланс", style = MaterialTheme.typography.displaySmall)
-                Text(
-                    "Пополнение, промокоды и история операций",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                PulseTitle("Баланс")
+                MoneyLabel(state.balanceKopeks?.let(::formatKopeks) ?: "—", 48)
+                val deposit = state.transactions.firstOrNull {
+                    it.type == "deposit" && (it.amountKopeks ?: 0) > 0
+                }
+                if (deposit != null) {
+                    val date = deposit.createdAt?.let(::formatTxDate)
+                    FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Последнее пополнение", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("+" + formatKopeks(deposit.amountKopeks ?: 0),
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        date?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
             }
-        }
 
-        // Сумма на счёте — главное на экране: крупная, как ценник — рубли
-        // большие, копейки и знак валюты мелким индексом справа сверху.
-        item {
-            val balance = state.balanceKopeks
-            val lastTopUp = state.transactions.firstOrNull {
-                it.type == "deposit" && (it.amountKopeks ?: 0) > 0
+            if (down) item {
+                ServiceDownBanner(unavailable = "Пополнить баланс и применить промокод можно будет, когда сервис вернётся.")
             }
-            Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp)) {
-                Text(
-                    "На счёте",
-                    fontSize = 11.sp,
-                    letterSpacing = 0.9.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (balance == null) {
-                        Text("—", fontSize = 60.sp, fontWeight = FontWeight.Light)
-                    } else {
-                        val sign = if (balance < 0) "−" else ""
-                        val whole = String.format(Locale("ru"), "%,d", abs(balance / 100))
-                        val kopeks = String.format(Locale.US, "%02d", abs(balance % 100))
-                        Row(verticalAlignment = Alignment.Top) {
-                            Text(
-                                "$sign$whole",
-                                fontSize = 60.sp,
-                                lineHeight = 62.sp,
-                                fontWeight = FontWeight.Light,
-                                letterSpacing = (-2.5).sp,
-                                maxLines = 1,
-                            )
-                            Column(Modifier.padding(start = 4.dp, top = 6.dp)) {
-                                Text(kopeks, fontSize = 24.sp, lineHeight = 26.sp)
-                                Text(
-                                    "₽",
-                                    fontSize = 17.sp,
-                                    lineHeight = 19.sp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+
+            pendingPurchase?.let { pending ->
+                item { PendingPurchaseBanner(pending, state.completingPurchase, viewModel::cancelPendingPurchase) }
+            }
+
+            item {
+                val rubles = amount.toLongOrNull() ?: 0
+                val valid = rubles in MIN_TOPUP..MAX_TOPUP
+                PulseGroup {
+                    Column(Modifier.padding(16.dp)) {
+                        PulseSection("Пополнение")
+                        Row(Modifier.fillMaxWidth().padding(top = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            StepButton("−", enabled = rubles > MIN_TOPUP) {
+                                amount = (rubles - TOPUP_STEP).coerceAtLeast(MIN_TOPUP).toString()
+                            }
+                            Box(Modifier.weight(1f).heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button, onClickLabel = "Изменить сумму") { keypadOpen = true },
+                                contentAlignment = Alignment.Center) {
+                                MoneyLabel("${formatAmount(rubles)} ₽", 36, centered = true)
+                            }
+                            StepButton("+", enabled = rubles < MAX_TOPUP) {
+                                amount = (rubles + TOPUP_STEP).coerceAtMost(MAX_TOPUP).toString()
+                            }
+                        }
+                        Text(
+                            if (valid) "Нажмите на сумму для ввода"
+                            else "От ${formatAmount(MIN_TOPUP)} до ${formatAmount(MAX_TOPUP)} ₽",
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (valid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                        )
+                        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 14.dp).selectableGroup()) {
+                            val columns = if (maxWidth < (282 * LocalDensity.current.fontScale).dp) 2 else 4
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                QuickAmounts.chunked(columns).forEach { group ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        group.forEach { rub ->
+                                            Pill(
+                                                text = "${formatAmount(rub.toLong())} ₽",
+                                                selected = amount == rub.toString(),
+                                                onClick = { amount = rub.toString() },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (choices.size > 1) {
+                            Text("Способ оплаты", style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
+                            FlowRow(Modifier.fillMaxWidth().selectableGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                choices.forEach { option ->
+                                    Pill(option.label, option.key == choice?.key,
+                                        onClick = { selectedMethod = option.key }, wide = true)
+                                }
+                            }
+                        } else if (choices.isEmpty() && !state.loading) {
+                            Text("Способы оплаты сейчас недоступны", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
+                        }
+                        PulseAction(
+                            text = when {
+                                state.creatingPayment -> "Создаём платёж…"
+                                valid -> "Пополнить на ${formatKopeks(rubles * 100)}"
+                                else -> "Пополнить"
+                            },
+                            enabled = !state.creatingPayment && choice != null && valid && !down,
+                            onClick = { choice?.let { viewModel.topup(rubles, it.method, it.optionId) } },
+                            modifier = Modifier.padding(top = 16.dp),
+                        )
+                        if (choices.size == 1) {
+                            Text("Оплата через ${choices.first().label}", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
+                        }
+                        if (state.pendingPayment != null) {
+                            OutlinedButton(
+                                onClick = { viewModel.checkPending() },
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                shape = RoundedCornerShape(18.dp),
+                            ) {
+                                Text("Я оплатил — проверить")
                             }
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    Box(
-                        modifier = Modifier.size(46.dp).glass(CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AquaIconView(AquaIcon.Wallet, ink(0.8f), size = 20.dp, stroke = 1.5f)
-                    }
-                }
-                if (lastTopUp != null) {
-                    androidx.compose.material3.HorizontalDivider(
-                        modifier = Modifier.padding(top = 14.dp, bottom = 10.dp),
-                        color = ink(0.10f),
-                    )
-                    Row(Modifier.fillMaxWidth()) {
-                        Text(
-                            "Последнее пополнение",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            "+" + formatKopeks(lastTopUp.amountKopeks ?: 0) +
-                                (lastTopUp.createdAt?.let { formatTxDate(it) }?.let { " · $it" } ?: ""),
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
                 }
             }
-        }
 
-        item {
-            ServiceDownBanner("Пополнить баланс и применить промокод можно будет, когда сервис вернётся.")
-        }
-
-        pendingPurchase?.let { pending ->
-            item { PendingPurchaseBanner(pending, state.completingPurchase, viewModel::cancelPendingPurchase) }
-        }
-
-        item {
-            val rubles = amount.toLongOrNull() ?: 0
-            val valid = rubles in MIN_TOPUP..MAX_TOPUP
-            Column(
-                modifier = Modifier.fillMaxWidth().glass().padding(horizontal = 16.dp, vertical = 18.dp),
-            ) {
-                Text(
-                    "Сумма пополнения",
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    fontSize = 15.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    StepButton("−", enabled = rubles > MIN_TOPUP) {
-                        amount = (rubles - TOPUP_STEP).coerceAtLeast(MIN_TOPUP).toString()
-                    }
-                    Row(
-                        modifier = Modifier
-                            .widthIn(min = 150.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { keypadOpen = true }
-                            .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        Text(
-                            formatAmount(rubles),
-                            fontSize = 52.sp,
-                            fontWeight = FontWeight.Light,
-                            letterSpacing = (-1.5).sp,
-                            maxLines = 1,
-                        )
-                        Text(
-                            " ₽",
-                            fontSize = 30.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 6.dp),
-                        )
-                    }
-                    StepButton("+", enabled = rubles < MAX_TOPUP) {
-                        amount = (rubles + TOPUP_STEP).coerceAtMost(MAX_TOPUP).toString()
-                    }
-                }
-                Text(
-                    if (valid || rubles == 0L) "нажмите на сумму, чтобы изменить"
-                    else "от ${formatAmount(MIN_TOPUP)} ₽ до ${formatAmount(MAX_TOPUP)} ₽",
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    fontSize = 12.sp,
-                    color = if (valid || rubles == 0L) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.error,
-                )
-
-                // быстрые суммы — со знаком рубля у каждой
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                ) {
-                    QuickAmounts.forEach { rub ->
-                        Pill(
-                            text = "${formatAmount(rub.toLong())} ₽",
-                            selected = amount == rub.toString(),
-                            onClick = { amount = rub.toString() },
-                            modifier = Modifier.height(36.dp),
-                        )
-                    }
-                }
-
-                // Выбор способа показываем, только когда выбирать есть из
-                // чего: один-единственный чип выглядел кнопкой, которую
-                // зачем-то надо нажать.
-                if (choices.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .padding(top = 12.dp)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        choices.forEach { option ->
-                            Pill(
-                                text = option.label,
-                                selected = option.key == choice?.key,
-                                onClick = { selectedMethod = option.key },
-                            )
+            // При крупном шрифте оставляем поле на всю ширину.
+            item {
+                PulseGroup {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val narrow = maxWidth < (282 * LocalDensity.current.fontScale).dp
+                        val applyCode: @Composable () -> Unit = {
+                            TextButton(onClick = { viewModel.activatePromo(promo) },
+                                enabled = promo.isNotBlank() && !down) { Text("Применить") }
+                        }
+                        Column {
+                            Row(Modifier.padding(start = 16.dp, end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.LocalOffer, contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                TextField(
+                                    value = promo,
+                                    onValueChange = { promo = it.trim() },
+                                    modifier = Modifier.weight(1f),
+                                    placeholder = { Text("Промокод") },
+                                    singleLine = true,
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent,
+                                        disabledContainerColor = Color.Transparent,
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent,
+                                    ),
+                                )
+                                if (!narrow) applyCode()
+                            }
+                            if (narrow) Box(Modifier.align(Alignment.End).padding(end = 8.dp)) { applyCode() }
                         }
                     }
-                } else if (state.methods.isEmpty() && !state.loading) {
-                    Text(
-                        "Способы оплаты сейчас недоступны",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 12.dp),
-                    )
                 }
+            }
 
-                Button(
-                    onClick = {
-                        choice?.let { viewModel.topup(rubles, it.method, it.optionId) }
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp).height(54.dp),
-                    shape = RoundedCornerShape(27.dp),
-                    enabled = !state.creatingPayment && state.methods.isNotEmpty() && valid && !down,
-                ) {
+            state.error?.takeIf { !down }?.let { error ->
+                item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+            }
+            state.info?.let { info ->
+                item { Text(info, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) }
+            }
+
+            item {
+                Spacer(Modifier.height(4.dp))
+                PulseSection("История операций")
+                if (state.transactions.isEmpty()) {
                     Text(
-                        when {
-                            state.creatingPayment -> "Создаём платёж…"
-                            valid -> "Пополнить на ${formatKopeks(rubles * 100)}"
-                            else -> "Пополнить"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-                if (choices.size == 1) {
-                    Text(
-                        "Оплата: ${choices.first().label}",
-                        style = MaterialTheme.typography.bodySmall,
+                        "Операций пока нет",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp),
+                        modifier = Modifier.padding(top = 8.dp),
                     )
                 }
-                if (state.pendingPayment != null) {
-                    OutlinedButton(
-                        onClick = { viewModel.checkPending() },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        shape = RoundedCornerShape(18.dp),
-                    ) {
-                        Text("Я оплатил — проверить")
+            }
+
+            // Вся история — одна карточка со строками, а не стопка отдельных
+            // плашек: так это читается как выписка, а не как лента.
+            if (history.isNotEmpty()) {
+                item {
+                    PulseGroup {
+                        history.forEachIndexed { index, tx ->
+                            if (index > 0) RowDivider()
+                            TransactionRow(tx)
+                        }
                     }
                 }
             }
-        }
 
-        // Промокод — одной строкой: поле и кнопка рядом. Отдельная карточка
-        // с заголовком и кнопкой во всю ширину занимала пол-экрана ради
-        // действия, которое делают раз в год.
-        item {
-            GroupCard {
-                Row(
-                    modifier = Modifier.padding(start = 16.dp, end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Default.LocalOffer,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    TextField(
-                        value = promo,
-                        onValueChange = { promo = it.trim() },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("Промокод") },
-                        singleLine = true,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            disabledContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                        ),
-                    )
+            if (!showAllHistory && state.transactions.size > HISTORY_PREVIEW) {
+                item {
                     TextButton(
-                        onClick = { viewModel.activatePromo(promo) },
-                        enabled = promo.isNotBlank() && !down,
-                    ) { Text("Применить") }
+                        onClick = { showAllHistory = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Показать все · ${state.transactions.size}") }
                 }
             }
+
+            item { Spacer(Modifier.height(16.dp + LocalBottomInset.current)) }
         }
 
-        state.error?.takeIf { !down }?.let { error ->
-            item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        if (keypadOpen) {
+            AmountKeypad(
+                amount = amount,
+                canPay = (amount.toLongOrNull() ?: 0) in MIN_TOPUP..MAX_TOPUP && !state.creatingPayment &&
+                    choice != null && !down,
+                payLabel = (amount.toLongOrNull() ?: 0).let {
+                    if (it in MIN_TOPUP..MAX_TOPUP) "Пополнить на ${formatKopeks(it * 100)}"
+                    else "$it ₽ · минимум $MIN_TOPUP ₽"
+                },
+                onChange = { amount = it },
+                onPay = {
+                    keypadOpen = false
+                    choice?.let { viewModel.topup(amount.toLongOrNull() ?: 0, it.method, it.optionId) }
+                },
+                onDismiss = { keypadOpen = false },
+            )
         }
-        state.info?.let { info ->
-            item { Text(info, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) }
-        }
-
-        item {
-            Spacer(Modifier.height(4.dp))
-            SectionHeader("История")
-            if (state.transactions.isEmpty()) {
-                Text(
-                    "Операций пока нет",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-            }
-        }
-
-        // Вся история — одна карточка со строками, а не стопка отдельных
-        // плашек: так это читается как выписка, а не как лента.
-        if (history.isNotEmpty()) {
-            item {
-                GroupCard {
-                    history.forEachIndexed { index, tx ->
-                        if (index > 0) RowDivider()
-                        TransactionRow(tx)
-                    }
-                }
-            }
-        }
-
-        if (!showAllHistory && state.transactions.size > HISTORY_PREVIEW) {
-            item {
-                TextButton(
-                    onClick = { showAllHistory = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Показать все · ${state.transactions.size}") }
-            }
-        }
-
-        item { Spacer(Modifier.height(16.dp + LocalBottomInset.current)) }
-    }
-
-    if (keypadOpen) {
-        AmountKeypad(
-            amount = amount,
-            canPay = (amount.toLongOrNull() ?: 0) in MIN_TOPUP..MAX_TOPUP && !state.creatingPayment &&
-                state.methods.isNotEmpty() && !down,
-            payLabel = (amount.toLongOrNull() ?: 0).let {
-                if (it in MIN_TOPUP..MAX_TOPUP) "Пополнить на ${formatKopeks(it * 100)}" else "Пополнить"
-            },
-            onChange = { amount = it },
-            onPay = {
-                keypadOpen = false
-                choice?.let { viewModel.topup(amount.toLongOrNull() ?: 0, it.method, it.optionId) }
-            },
-            onDismiss = { keypadOpen = false },
-        )
-    }
     }
 }
 
@@ -697,31 +583,45 @@ private fun PendingPurchaseBanner(
 }
 
 /** Пилюля-переключатель: одна строка, текст по центру, выбранная залита. */
+/** Размер подбирается по фактической ширине суммы, включая копейки и знак. */
+@Composable
+private fun MoneyLabel(text: String, largest: Int, centered: Boolean = false) {
+    val measurer = rememberTextMeasurer()
+    val base = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+    BoxWithConstraints(Modifier.fillMaxWidth(),
+        contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart) {
+        val width = constraints.maxWidth
+        val style = remember(text, largest, width, measurer, base) {
+            fun font(size: Int) = base.copy(fontSize = size.sp,
+                lineHeight = (size + 6).sp, letterSpacing = (-size * .04f).sp)
+            val size = (largest downTo 14 step 2).firstOrNull {
+                measurer.measure(text, font(it), softWrap = false, maxLines = 1).size.width <= width
+            }
+            font(size ?: 14)
+        }
+        Text(text, style = style)
+    }
+}
+
 @Composable
 private fun Pill(
     text: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    wide: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(22.dp)
-    Box(
-        modifier = modifier
-            .defaultMinSize(minHeight = 44.dp)
-            .clip(shape)
-            .background(if (selected) scheme.primary.copy(alpha = 0.16f) else ink(0.05f))
-            .border(1.dp, if (selected) scheme.primary else ink(0.12f), shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (selected) scheme.primary else scheme.onSurface,
-            maxLines = 1,
-        )
+    val shape = RoundedCornerShape(13.dp)
+    Box(modifier.heightIn(min = 48.dp).clip(shape)
+        .background(if (selected) scheme.primary.copy(alpha = .12f) else ink(.055f))
+        .border(1.dp, if (selected) scheme.primary else Color.Transparent, shape)
+        .selectable(selected, role = Role.RadioButton, onClick = onClick)
+        .padding(horizontal = if (wide) 16.dp else 2.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center) {
+        Text(text, fontSize = 14.sp, lineHeight = 19.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) scheme.primary else scheme.onSurface)
     }
 }
 
@@ -729,7 +629,7 @@ private fun Pill(
 private fun TransactionRow(tx: TransactionDto) {
     val amount = tx.amountKopeks
     val income = (amount ?: 0) > 0
-    val tint = if (income) BrandColors.Success else MaterialTheme.colorScheme.onSurfaceVariant
+    val tint = if (income) PulseStatus.Success else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -751,29 +651,28 @@ private fun TransactionRow(tx: TransactionDto) {
             )
         }
         Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                transactionTitle(tx),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            tx.createdAt?.let { formatTxDate(it) }?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val label = amount?.let { (if (income) "+" else "") + formatKopeks(it) }
+            val stacked = maxWidth < ((125 + (label?.length ?: 0) * 9) * LocalDensity.current.fontScale).dp
+            val details: @Composable (Modifier) -> Unit = { modifier ->
+                Column(modifier) {
+                    Text(transactionTitle(tx), style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    tx.createdAt?.let { formatTxDate(it) }?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
-        }
-        amount?.let {
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (income) "+" + formatKopeks(it) else formatKopeks(it),
-                style = MaterialTheme.typography.titleSmall,
-                color = if (income) BrandColors.Success else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-            )
+            val value: @Composable () -> Unit = {
+                if (label != null) Text(label, style = MaterialTheme.typography.titleSmall,
+                    color = if (income) tint else MaterialTheme.colorScheme.onSurface)
+            }
+            if (stacked) Column { details(Modifier); value() }
+            else Row(verticalAlignment = Alignment.CenterVertically) {
+                details(Modifier.weight(1f).padding(end = 8.dp))
+                value()
+            }
         }
     }
 }

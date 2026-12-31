@@ -31,14 +31,22 @@ import kotlinx.coroutines.flow.first
 internal class ExpiryNotifier(private val context: Context) {
     private val prefs get() = ServiceLocator.prefs
 
-    suspend fun check(cachedInfo: SubscriptionUserInfo?) {
+    suspend fun check(subs: List<SubscriptionListItem>, cachedInfo: SubscriptionUserInfo?) {
         if (!ServiceLocator.authRepository.isLoggedIn) {
             // гость по чужой ссылке: списка подписок нет, срок — из заголовка подписки
             guestCheck(cachedInfo)
             return
         }
-        val subs = ServiceLocator.subscriptionRepository.subscriptions() ?: return
-        val balance = runCatching { ServiceLocator.balanceRepository.balance().balanceKopeks }.getOrNull()
+        if (subs.isEmpty()) return
+        var balanceRequested = false
+        var balance: Long? = null
+        suspend fun currentBalance(): Long? {
+            if (!balanceRequested) {
+                balance = runCatching { ServiceLocator.balanceRepository.balance().balanceKopeks }.getOrNull()
+                balanceRequested = true
+            }
+            return balance
+        }
         val today = java.time.LocalDate.now().toString()
         val notifiedToday = notifiedToday(today).toMutableSet()
         val expiredDone = prefs.expiredNotifiedFlow.first().orEmpty()
@@ -68,7 +76,7 @@ internal class ExpiryNotifier(private val context: Context) {
             // решение на сегодня принято, даже если оно «промолчать»: иначе
             // каждый час заново спрашивали бы кабинет об автопродлении
             notifiedToday += sub.id
-            val text = textFor(sub, days, name, balance) ?: continue
+            val text = textFor(sub, days, name, ::currentBalance) ?: continue
             post(id = 100 + sub.id.toInt() % 1000, title = text.first, text = text.second)
         }
 
@@ -82,7 +90,7 @@ internal class ExpiryNotifier(private val context: Context) {
         sub: SubscriptionListItem,
         days: Int,
         name: String?,
-        balance: Long?,
+        currentBalance: suspend () -> Long?,
     ): Pair<String, String>? {
         val whenText = when (days) {
             0 -> "сегодня"
@@ -101,6 +109,7 @@ internal class ExpiryNotifier(private val context: Context) {
             if (autopay?.enabled == true || sub.autopayEnabled == true) {
                 val price = runCatching { ServiceLocator.subscriptionRepository.renewalOptions(sub.id) }
                     .getOrNull()?.minOfOrNull { it.priceKopeks }
+                val balance = if (price != null) currentBalance() else null
                 if (price != null && balance != null && balance < price) {
                     return "Не хватит на автопродление" to
                         "$subject заканчивается $whenText. Для автопродления на балансе не хватает " +

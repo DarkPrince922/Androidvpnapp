@@ -63,7 +63,7 @@ class AdminRepository(
                 reason = if (admin) "доступ есть" else "сервер ответил: не админ",
             )
         } catch (error: Exception) {
-            AdminCheck(admin = false, reason = adminErrorMessage(error))
+            AdminCheck(admin = false, reason = adminErrorMessage(error), retry = true)
         }
     }
 
@@ -232,7 +232,7 @@ class AdminRepository(
 }
 
 /** Ответ на вопрос «админ ли я» вместе с причиной, если нет. */
-data class AdminCheck(val admin: Boolean, val reason: String)
+data class AdminCheck(val admin: Boolean, val reason: String, val retry: Boolean = false)
 
 /**
  * Человеческий текст ошибки.

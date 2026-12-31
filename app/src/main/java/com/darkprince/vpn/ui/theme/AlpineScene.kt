@@ -84,10 +84,10 @@ private object Landscape {
 }
 
 @Composable
-internal fun AlpineScene(modifier: Modifier) {
+internal fun AlpineScene(modifier: Modifier, winter: Boolean = true) {
     Box(modifier.clipToBounds()) {
-        AlpineView(Modifier.matchParentSize())
-        Snowfall()
+        AlpineView(Modifier.matchParentSize(), winter)
+        if (winter) Snowfall()
     }
 }
 
@@ -117,7 +117,7 @@ private fun BoxScope.Snowfall() {
 }
 
 @Composable
-private fun AlpineView(modifier: Modifier) {
+private fun AlpineView(modifier: Modifier, winter: Boolean) {
     val palette = LocalPalette.current
     Spacer(modifier.drawWithCache {
         val sunset = palette.id == "sunset"
@@ -171,7 +171,7 @@ private fun AlpineView(modifier: Modifier) {
                     drawPath(trees, forest)
                     drawPath(rightTrees, forest)
                 }
-                drawNewYear(day, sunset)
+                if (winter) drawNewYear(day, sunset)
             }
         }
     })

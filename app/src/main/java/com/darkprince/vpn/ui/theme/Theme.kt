@@ -253,13 +253,33 @@ val AlpinePalette = NightPalette.copy(
     ),
 )
 
+/** Непрозрачные нейтральные поверхности, тёплый акцент для основных действий. */
+val PulsePalette = NightPalette.copy(
+    id = "pulse", title = "Пульс", subtitle = "Тёмная, с огненной волной",
+    background = Color(0xFF101012), panel = Color(0xFF101012),
+    glowAlpha = 0f, glassFill = Color(0xFF1B1B1E), glassBorder = Color(0xFF2D2D31),
+    scheme = NightScheme.copy(
+        primary = Color(0xFFFF703E), onPrimary = Color(0xFF1B0F09),
+        primaryContainer = Color(0xFF4F281B), onPrimaryContainer = Color(0xFFFFDBCC),
+        secondary = Color(0xFFFFB68F), onSecondary = Color(0xFF32170E),
+        secondaryContainer = Color(0xFF42302A), onSecondaryContainer = Color(0xFFFFE6D8),
+        onBackground = Color(0xFFFAF9F7), onSurface = Color(0xFFFAF9F7),
+        surface = Color(0xFF1B1B1E), surfaceVariant = Color(0xFF29292D),
+        onSurfaceVariant = Color(0xFFB3B2BB), outline = Color(0xFF73737B),
+        outlineVariant = Color(0xFF343438), error = Color(0xFFFF8383), onError = Color(0xFF390509),
+        surfaceContainerLowest = Color(0xFF0C0C0E), surfaceContainerLow = Color(0xFF18181B),
+        surfaceContainer = Color(0xFF1E1E21), surfaceContainerHigh = Color(0xFF262629),
+        surfaceContainerHighest = Color(0xFF323236), surfaceTint = Color(0xFFFF703E),
+    ),
+)
+
 /** Все темы в том порядке, в каком они показываются в настройках. */
-val AppPalettes = listOf(AlpinePalette, NightPalette, SunsetPalette, IndigoPalette, GraphitePalette)
+val AppPalettes = listOf(PulsePalette, AlpinePalette, NightPalette, SunsetPalette, IndigoPalette, GraphitePalette)
 
 fun paletteById(id: String?): AppPalette =
-    AppPalettes.firstOrNull { it.id == id } ?: AlpinePalette
+    AppPalettes.firstOrNull { it.id == id } ?: PulsePalette
 
-val LocalPalette = staticCompositionLocalOf { AlpinePalette }
+val LocalPalette = staticCompositionLocalOf { PulsePalette }
 
 /**
  * Шрифт один — Inter: нейтральный, хорошо читается мелко и красиво
@@ -324,7 +344,7 @@ private val AppShapes = Shapes(
 )
 
 @Composable
-fun AppTheme(palette: AppPalette = AlpinePalette, content: @Composable () -> Unit) {
+fun AppTheme(palette: AppPalette = PulsePalette, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalPalette provides palette) {
         MaterialTheme(
             colorScheme = palette.scheme,

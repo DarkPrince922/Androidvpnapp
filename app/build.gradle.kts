@@ -24,14 +24,18 @@ val appVersionName: String = (System.getenv("RELEASE_VERSION") ?: "1.2.1").remov
  * потолок Android в 2100000000, то есть до 21000 версий нам далеко.
  */
 fun versionCodeOf(name: String): Int {
-    val parts = name.split(".").map { it.toIntOrNull() ?: 0 }
+    val base = name.substringBefore('-').substringBefore('+')
+    val parts = base.split(".").map { it.toInt() }
+    require(parts.size in 1..3 && parts.all { it >= 0 }) { "Некорректная версия $name" }
     val major = parts.getOrElse(0) { 0 }
     val minor = parts.getOrElse(1) { 0 }
     val patch = parts.getOrElse(2) { 0 }
     require(minor < 100 && patch < 100) {
         "версия $name не помещается в схему номера сборки: минор и патч должны быть меньше 100"
     }
-    return major * 10000 + minor * 100 + patch
+    val code = major * 10000L + minor * 100 + patch
+    require(code in 1..2_100_000_000L) { "Некорректный номер сборки $code" }
+    return code.toInt()
 }
 
 val appVersionCode: Int =
@@ -138,6 +142,7 @@ android {
 }
 
 dependencies {
+    testImplementation(libs.junit)
     // Ядро Xray (libv2ray.aar из релизов 2dust/AndroidLibXrayLite) и
     // libhev-socks5-tunnel.so — кладутся скриптами из scripts/ (см. README).
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))

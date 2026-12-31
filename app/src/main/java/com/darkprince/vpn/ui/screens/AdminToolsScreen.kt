@@ -20,8 +20,6 @@ import com.darkprince.vpn.ui.theme.GlassSegments
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -41,9 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.ImeAction
+import com.darkprince.vpn.ui.theme.rememberCopyText
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -162,7 +158,7 @@ private fun WithdrawalCard(
     onReject: () -> Unit,
     onComplete: () -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val copyText = rememberCopyText()
     ToolCard(onClick = onToggle) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -180,7 +176,7 @@ private fun WithdrawalCard(
             Text(
                 "Реквизиты: $details",
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.clickable { clipboard.setText(AnnotatedString(details)) },
+                modifier = Modifier.clickable { copyText(details) },
             )
         }
         item.adminComment?.let {
@@ -363,7 +359,7 @@ fun ColumnScope.PaymentsSection(tools: AdminToolsViewModel, admin: AdminUiState)
 
 @Composable
 private fun PaymentCard(payment: AdminPaymentDto, busy: Boolean, canCheck: Boolean, onCheck: () -> Unit) {
-    val clipboard = LocalClipboardManager.current
+    val copyText = rememberCopyText()
     ToolCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -389,7 +385,7 @@ private fun PaymentCard(payment: AdminPaymentDto, busy: Boolean, canCheck: Boole
                 "Счёт: ${payment.identifier}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.clickable { clipboard.setText(AnnotatedString(payment.identifier)) },
+                modifier = Modifier.clickable { copyText(payment.identifier) },
             )
         }
         if (canCheck && payment.isCheckable && !payment.isPaid) {

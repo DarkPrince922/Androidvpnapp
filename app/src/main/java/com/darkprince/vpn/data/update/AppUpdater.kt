@@ -1,8 +1,8 @@
 package com.darkprince.vpn.data.update
 
-import android.content.Context
+import android.app.Application
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.darkprince.vpn.BuildConfig
@@ -27,7 +27,7 @@ import java.security.MessageDigest
  * недоступен ровно тогда, когда обновление и нужно.
  */
 class AppUpdater(
-    private val context: Context,
+    private val context: Application,
     private val okHttp: OkHttpClient,
 ) {
     /** Что лежит в манифесте, если оно новее установленного. */
@@ -142,7 +142,7 @@ class AppUpdater(
     fun requestInstallPermission() {
         val intent = Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-            Uri.parse("package:${context.packageName}"),
+            "package:${context.packageName}".toUri(),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
     }

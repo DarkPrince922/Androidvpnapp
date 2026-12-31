@@ -11,21 +11,28 @@ import com.darkprince.vpn.data.api.dto.PromoOfferDto
 /** Персональные предложения, действующая скидка и уровни лояльности. */
 class PromoRepository(private val client: ApiClient) {
     private val api get() = client.api
+    private val changes = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val priceChanges: kotlinx.coroutines.flow.SharedFlow<Unit> = changes
+
+    fun pricesChanged() { changes.tryEmit(Unit) }
 
     /** Предложения, которые ещё можно забрать. */
     suspend fun offers(): List<PromoOfferDto> =
         runCatching { api.promoOffers() }.getOrDefault(emptyList())
             .filter { it.isActive && !it.isClaimed }
 
-    suspend fun activeDiscount(): ActiveDiscountDto? =
-        runCatching { api.activeDiscount() }.getOrNull()?.takeIf { it.isActive && it.discountPercent > 0 }
+    suspend fun discountResult(): Result<ActiveDiscountDto?> = runCatching {
+        api.activeDiscount().takeIf { it.isActive && it.discountPercent > 0 }
+    }
+
+    suspend fun activeDiscount(): ActiveDiscountDto? = discountResult().getOrNull()
 
     suspend fun groupDiscounts(): GroupDiscountsDto? = runCatching { api.groupDiscounts() }.getOrNull()
 
     suspend fun loyalty(): LoyaltyTiersDto? = runCatching { api.loyaltyTiers() }.getOrNull()
 
     suspend fun claim(offerId: Long): Result<ClaimOfferResponse> = try {
-        Result.success(api.claimOffer(ClaimOfferRequest(offerId)))
+        Result.success(api.claimOffer(ClaimOfferRequest(offerId))).also { pricesChanged() }
     } catch (e: Exception) {
         Result.failure(
             IllegalStateException(

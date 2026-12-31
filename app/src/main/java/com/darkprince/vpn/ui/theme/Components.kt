@@ -479,8 +479,8 @@ fun UnreadBadge(count: Int) {
  */
 @Composable
 fun ServiceDownBanner(
-    unavailable: String = "Оплата, продление и покупки станут доступны, когда сервис вернётся.",
     modifier: Modifier = Modifier,
+    unavailable: String = "Оплата, продление и покупки станут доступны, когда сервис вернётся.",
 ) {
     val status by com.darkprince.vpn.data.api.ServiceHealth.status.collectAsState()
     val (title, text) = when (status) {

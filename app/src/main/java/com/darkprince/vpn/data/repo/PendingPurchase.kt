@@ -47,20 +47,20 @@ data class PendingPurchase(
 ) {
     val isStale: Boolean get() = System.currentTimeMillis() - createdAt > TTL_MS
 
-    /** Видно ли по свежему списку подписок, что покупка уже состоялась. */
-    fun alreadyDone(subscriptions: List<SubscriptionListItem>): Boolean {
-        // смена тарифа видна сразу: у подписки уже новый тариф
-        if (kind == "switch") {
-            return subscriptions.any { it.id == subscriptionId && it.tariffId == tariffId }
-        }
-        val relevant = when (kind) {
-            "renew" -> subscriptions.filter { it.id == subscriptionId }
-            else -> subscriptions.filter { it.tariffId == tariffId }
-        }
-        return relevant.any { sub ->
-            !endDatesBefore.containsKey(sub.id) || endDatesBefore[sub.id] != sub.endDate
+    // Старые заказы без достоверного снимка продлевать автоматически опасно.
+    fun canRetry(current: List<SubscriptionListItem>): Boolean {
+        val target = current.singleOrNull { it.id == subscriptionId }
+        return when (kind) {
+            "renew" -> target != null && target.endDate != null &&
+                endDatesBefore[target.id] == target.endDate
+            "switch" -> target != null && target.tariffId != tariffId &&
+                endDatesBefore.containsKey(target.id) && endDatesBefore[target.id] == target.endDate
+            "buy" -> tariffId != null && current.none { it.tariffId == tariffId }
+            else -> false
         }
     }
+
+    fun acceptsPrice(quote: Long?): Boolean = quote != null && quote >= 0 && quote == priceKopeks
 
     companion object {
         /** Через три часа это уже не «докинуть и купить», а забытая затея. */

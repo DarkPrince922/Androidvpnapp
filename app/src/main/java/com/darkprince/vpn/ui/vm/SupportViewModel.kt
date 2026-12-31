@@ -49,19 +49,45 @@ class SupportViewModel : ViewModel() {
     private var socket: WebSocket? = null
     private var pollingJob: Job? = null
 
-    init {
+    private var listJob: Job? = null
+    private var ticketJob: Job? = null
+    private var unreadJob: Job? = null
+    private var listVisible = false
+    private var chatVisible = false
+
+    fun showList() {
+        listVisible = true
         refresh()
+    }
+
+    fun hideList() {
+        listVisible = false
+        listJob?.cancel()
+        if (!chatVisible) stopWatching()
+    }
+
+    fun chatVisibility(visible: Boolean, id: Long) {
+        chatVisible = visible
+        if (!visible) stopWatching()
+        else if (_state.value.activeTicket?.id == id) {
+            startWatching(id)
+            viewModelScope.launch { refreshActiveTicket(id) }
+        }
     }
 
     /** Вызывать после входа/выхода, чтобы гостю не остались чужие тикеты. */
     fun sessionChanged() {
         stopWatching()
-        _state.value = SupportUiState()
-        refresh()
+        listJob?.cancel()
+        ticketJob?.cancel()
+        unreadJob?.cancel()
+        _state.value = SupportUiState(loggedIn = repository.isLoggedIn)
+        if (listVisible) refresh() else refreshUnread()
     }
 
     fun refresh() {
-        viewModelScope.launch {
+        listJob?.cancel()
+        listJob = viewModelScope.launch {
             val loggedIn = repository.isLoggedIn
             _state.update { it.copy(loggedIn = loggedIn, loading = true, error = null) }
 
@@ -78,6 +104,7 @@ class SupportViewModel : ViewModel() {
                 _state.value.config ?: fallback
             }
 
+            if (!isActive) return@launch
             if (!loggedIn || !config.ticketsEnabled) {
                 _state.update {
                     it.copy(
@@ -95,6 +122,7 @@ class SupportViewModel : ViewModel() {
             try {
                 val tickets = repository.tickets()
                 val unread = runCatching { repository.unreadCount() }.getOrDefault(0)
+                if (!isActive) return@launch
                 _state.update {
                     it.copy(
                         config = config,
@@ -104,8 +132,9 @@ class SupportViewModel : ViewModel() {
                         error = null,
                     )
                 }
-                if (pollingJob == null) startWatching(ticketId = null)
+                if (listVisible && !chatVisible && pollingJob == null) startWatching(ticketId = null)
             } catch (error: Exception) {
+                if (!isActive) return@launch
                 _state.update {
                     it.copy(config = config, loading = false, error = supportErrorMessage(error))
                 }
@@ -115,9 +144,10 @@ class SupportViewModel : ViewModel() {
 
     fun refreshUnread() {
         if (!repository.isLoggedIn) return
-        viewModelScope.launch {
+        if (unreadJob?.isActive == true) return
+        unreadJob = viewModelScope.launch {
             runCatching { repository.unreadCount() }
-                .onSuccess { count -> _state.update { it.copy(unreadCount = count) } }
+                .onSuccess { count -> if (isActive) _state.update { it.copy(unreadCount = count) } }
         }
     }
 
@@ -201,14 +231,17 @@ class SupportViewModel : ViewModel() {
                 info = null,
             )
         }
-        viewModelScope.launch {
+        ticketJob?.cancel()
+        ticketJob = viewModelScope.launch {
             try {
                 val ticket = repository.ticket(ticketId)
+                if (!isActive) return@launch
                 _state.update { it.copy(activeTicket = ticket, loading = false) }
                 runCatching { repository.markRead(ticketId) }
                 refreshUnread()
-                startWatching(ticketId)
+                if (isActive && chatVisible) startWatching(ticketId)
             } catch (error: Exception) {
+                if (!isActive) return@launch
                 _state.update { it.copy(loading = false, error = supportErrorMessage(error)) }
             }
         }
@@ -246,17 +279,18 @@ class SupportViewModel : ViewModel() {
     }
 
     fun leaveTicket() {
+        ticketJob?.cancel()
         stopWatching()
         _state.update {
             it.copy(activeTicket = null, pendingAttachment = null, socketConnected = false, error = null)
         }
-        refreshTicketListSilently()
-        if (repository.isLoggedIn && _state.value.ticketsEnabled) {
-            startWatching(ticketId = null)
+        if (listVisible && repository.isLoggedIn && _state.value.ticketsEnabled) {
+            if (listJob?.isActive != true) refresh()
         }
     }
 
     private fun startWatching(ticketId: Long?) {
+        stopWatching()
         socket = repository.openEventSocket(
             onConnected = { connected ->
                 _state.update { it.copy(socketConnected = connected) }

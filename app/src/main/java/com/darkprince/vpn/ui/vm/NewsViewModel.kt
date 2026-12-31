@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 
 data class NewsUiState(
     val loggedIn: Boolean = false,
@@ -34,18 +35,24 @@ class NewsViewModel : ViewModel() {
     private val _state = MutableStateFlow(NewsUiState())
     val state: StateFlow<NewsUiState> = _state
 
-    init {
-        refresh()
-    }
+    private var loaded = false
+    private var initialRequest: kotlinx.coroutines.Job? = null
 
     /** После входа или выхода: гостю чужая лента не нужна. */
     fun sessionChanged() {
-        _state.value = NewsUiState()
-        refresh()
+        initialRequest?.cancel()
+        loaded = false
+        _state.value = NewsUiState(loggedIn = repository.isLoggedIn)
+    }
+
+    // Счётчик доступен только вместе с лентой. Обе вкладки используют один ответ.
+    fun ensureLoaded() {
+        if (!loaded && initialRequest?.isActive != true) refresh()
     }
 
     fun refresh() {
-        viewModelScope.launch {
+        initialRequest?.cancel()
+        initialRequest = viewModelScope.launch {
             val loggedIn = repository.isLoggedIn
             if (!loggedIn) {
                 _state.value = NewsUiState(loggedIn = false)
@@ -54,6 +61,8 @@ class NewsViewModel : ViewModel() {
             _state.update { it.copy(loggedIn = true, loading = true, error = null) }
             try {
                 val items = repository.list()
+                if (!isActive) return@launch
+                loaded = true
                 _state.update {
                     it.copy(
                         items = items,
@@ -65,6 +74,7 @@ class NewsViewModel : ViewModel() {
                 // установки приложения, новостью для человека не является.
                 if (repository.firstRun()) repository.markSeen(items)
             } catch (error: Exception) {
+                if (!isActive) return@launch
                 _state.update {
                     it.copy(loading = false, error = newsErrorMessage(error))
                 }

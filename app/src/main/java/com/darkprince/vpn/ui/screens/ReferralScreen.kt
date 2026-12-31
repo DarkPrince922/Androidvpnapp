@@ -1,6 +1,5 @@
 package com.darkprince.vpn.ui.screens
 
-import com.darkprince.vpn.ui.theme.LoadingDots
 import com.darkprince.vpn.ui.theme.LoadingCapsule
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,7 +16,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -31,8 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import com.darkprince.vpn.ui.theme.rememberCopyText
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,7 +49,7 @@ import com.darkprince.vpn.ui.vm.ReferralViewModel
 @Composable
 fun ReferralScreen(viewModel: ReferralViewModel, onShare: (String) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val clipboard = LocalClipboardManager.current
+    val copyText = rememberCopyText()
     var showInvited by rememberSaveable { mutableStateOf(false) }
     var showEarnings by rememberSaveable { mutableStateOf(false) }
 
@@ -99,7 +96,7 @@ fun ReferralScreen(viewModel: ReferralViewModel, onShare: (String) -> Unit) {
                         Text(
                             link,
                             style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.clickable { clipboard.setText(AnnotatedString(link)) },
+                            modifier = Modifier.clickable { copyText(link) },
                         )
                         Button(
                             onClick = { onShare("Попробуй наш VPN — быстрый и надёжный. Подключайся: $link") },
@@ -107,7 +104,7 @@ fun ReferralScreen(viewModel: ReferralViewModel, onShare: (String) -> Unit) {
                             shape = RoundedCornerShape(16.dp),
                         ) { Text("Поделиться ссылкой") }
                         OutlinedButton(
-                            onClick = { clipboard.setText(AnnotatedString(link)) },
+                            onClick = { copyText(link) },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Скопировать") }
                         info.botReferralLink?.takeIf { state.hasTelegram && it != link }?.let { botLink ->
@@ -119,10 +116,10 @@ fun ReferralScreen(viewModel: ReferralViewModel, onShare: (String) -> Unit) {
                             Text(
                                 botLink,
                                 style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.clickable { clipboard.setText(AnnotatedString(botLink)) },
+                                modifier = Modifier.clickable { copyText(botLink) },
                             )
                             OutlinedButton(
-                                onClick = { clipboard.setText(AnnotatedString(botLink)) },
+                                onClick = { copyText(botLink) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("Скопировать ссылку в бота") }
                         }

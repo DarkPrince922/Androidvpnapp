@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -67,7 +68,7 @@ fun EmailLinkScreen(viewModel: EmailLinkViewModel, onDone: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Привязать почту", style = MaterialTheme.typography.headlineSmall)
-        ServiceDownBanner("Привязать почту можно будет, когда сервис вернётся.")
+        ServiceDownBanner(unavailable = "Привязать почту можно будет, когда сервис вернётся.")
 
         when (val step = state.step) {
             EmailLinkStep.Form -> EmailForm(
@@ -203,7 +204,7 @@ private fun ChooseSubscription(
     busy: Boolean,
     onMerge: (Long) -> Unit,
 ) {
-    var keep by rememberSaveable { mutableStateOf(current.id) }
+    var keep by rememberSaveable { mutableLongStateOf(current.id) }
     var confirm by rememberSaveable { mutableStateOf(false) }
     Text(
         "Какую подписку оставить? Вторая пропадёт — это нельзя будет отменить.",

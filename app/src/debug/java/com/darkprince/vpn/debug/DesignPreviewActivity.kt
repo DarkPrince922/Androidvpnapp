@@ -19,7 +19,7 @@ import com.darkprince.vpn.ui.theme.AppTheme
 import com.darkprince.vpn.ui.theme.AquaIcon
 import com.darkprince.vpn.ui.theme.AquaNavBar
 import com.darkprince.vpn.ui.theme.AquaNavItem
-import com.darkprince.vpn.ui.theme.AlpinePalette
+import com.darkprince.vpn.ui.theme.PulsePalette
 import com.darkprince.vpn.ui.vm.HomeUiState
 import com.darkprince.vpn.vpn.TrafficStats
 import com.darkprince.vpn.vpn.VpnState
@@ -60,6 +60,7 @@ class DesignPreviewActivity : ComponentActivity() {
             servers = servers, selectedServer = 0, pings = pings,
             pingProgress = if (screen.startsWith("ping")) com.darkprince.vpn.ui.vm.PingProgress(
                 total = servers.size,
+                targets = servers.map { it.key }.toSet(),
                 active = servers.subList(1, 5).map { it.key }.toSet(),
                 results = mapOf(servers.first().key to 42L),
             ) else null,
@@ -75,7 +76,7 @@ class DesignPreviewActivity : ComponentActivity() {
         )
 
         setContent {
-            AppTheme(if (screen == "home_light") com.darkprince.vpn.ui.theme.IndigoPalette else AlpinePalette) {
+            AppTheme(if (screen == "home_light") com.darkprince.vpn.ui.theme.IndigoPalette else PulsePalette) {
                 AnimatedBackground {
                     Scaffold(
                         contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onBackground,
@@ -89,13 +90,14 @@ class DesignPreviewActivity : ComponentActivity() {
                                 com.darkprince.vpn.ui.screens.SettingsScreen(
                                     user = null, guestMode = false, usingSharedSubscription = false,
                                     onOpenReferral = {}, onOpenGifts = {}, onOpenPromo = {}, onOpenDocs = {},
+                                    pingMethod = com.darkprince.vpn.core.model.PingMethod.GET, onSelectPingMethod = {},
                                     onOpenApps = {}, autoConnectMode = "off", onSelectAutoConnect = {},
                                     failover = true, onToggleFailover = {}, killSwitch = false,
                                     onToggleKillSwitch = {}, onOpenVpnSettings = {}, onOpenShare = {},
                                     onOpenDevices = {}, onOpenSupport = {}, onOpenDiagnostics = {},
                                     onOpenNews = {}, newsUnreadCount = 2, supportUnreadCount = 1,
                                     onCreateAccount = {}, onLinkEmail = {}, onDropSharedSubscription = {},
-                                    onLogout = {}, selectedThemeId = "alpine", onSelectTheme = {},
+                                    onLogout = {}, selectedThemeId = "pulse", onSelectTheme = {},
                                 )
                             } else {
                                 HomeContent(
